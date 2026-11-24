@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv*/
+.env
+.env.*
+
+# Training outputs, datasets, checkpoints, caches
+results/
+checkpoints/
+pretrain_models/
+cache/
+data/data_ground/
+*.pth
+*.pt
+*.pth.tar
+*.tar
+*.npz
+*.npy
+*.bag
+*.log
+
+# MATLAB / Simulink cache
+*.slxc
+slprj/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
