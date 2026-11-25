@@ -68,20 +68,31 @@ def nan_mean(v, m):
     return torch.where(n > 0, (v * m).sum() / n.clamp(min=1.0), torch.full_like(n, float('nan')))
 
 
-def pcm_terms(out, gt, q_v, blank, opt, frozen=None, pose_ref=None):
-    """PCM v3 losses.
+def _balanced_bucket_mean(values, masks):
+    """Equal-weight mean across whichever disjoint/grouped masks are non-empty in the batch (no host sync)."""
+    means, used = [], []
+    for m in masks:
+        n = m.sum()
+        means.append((values * m).sum() / n.clamp(min=1.0))
+        used.append((n > 0).to(values.dtype))
+    means, used = torch.stack(means), torch.stack(used)
+    return (means * used).sum() / used.sum().clamp(min=1.0)
+
+
+def pcm_terms(out, gt, q_v, blank, opt, frozen=None, pose_ref=None, q_i=None):
+    """PCM v3 / v4 losses.
 
     ground   the shared readouts of z_v and z_hat regress the motion in pose-loss units (100 b_R^2 * rotation MSE +
              b_d^2 * translation MSE, on normalized readouts), image side weighted by q_v (no blank or severe frames),
-             prior side from t0_from_step; lambda_ground is dimensionless, the same on KITTI and ground data
+             prior side from t0_from_step (and weighted by q_i when opt.use_qi_mask is True)
     var      Gaussian NLL of var_v / var_p on the detached readout errors; the V heads read detached features, so this
              trains only the V heads. Image side on every interval but the frozen ones (a frozen pair looks like a
              still pair, where the image is right), prior side on every interval, step 0 included
     xpred    L_x with weight kappa_x * sg(pose) / sg(L_x): its gradient scales with the pose loss on both datasets
-    still    class-balanced stillness BCE (image side without blank frames, prior side everywhere: it reads only f_i), same weighting
+    still    class-balanced stillness BCE (image side without blank frames, prior side everywhere or weighted by q_i)
     fuse     readout of the fused code sg(z_hat) + pi k sg(eps) with detached readout weights (out['ro_mu']) against
-             the motion, in the units of ground, on every interval incl. perturbed ones (blank, frozen, severe: the gate
-             and the gain have to learn to close there); lambda_fuse. It reaches only alpha, beta, a, c.
+             the motion, on every interval incl. perturbed ones (balanced over normal/textureless/moving-frozen when
+             opt.fuse_balanced is True); lambda_fuse. It reaches only alpha, beta, a, c.
     xpred is binned by out['tau'] / dt, the intervals since the last visual call.
     """
     B, T = gt.shape[:2]
@@ -90,6 +101,8 @@ def pcm_terms(out, gt, q_v, blank, opt, frozen=None, pose_ref=None):
     step_ok[:, k0:] = 1.0
     blank = torch.zeros_like(q_v) if blank is None else blank
     frozen = torch.zeros_like(q_v) if frozen is None else frozen
+    use_qi = getattr(opt, 'use_qi_mask', False) and q_i is not None
+    qi_w = q_i if use_qi else torch.ones_like(q_v)
     vb = out['vb']
     y_rot, y_trans = gt[..., :3] / opt.b_R, gt[..., 3:] / opt.b_d
     still = (gt[..., 3:].norm(dim=-1) < opt.pcm_still_thresh * opt.b_d).to(gt.dtype)
@@ -98,7 +111,7 @@ def pcm_terms(out, gt, q_v, blank, opt, frozen=None, pose_ref=None):
     wr, wt = ANGLE_WEIGHT * opt.b_R ** 2, opt.b_d ** 2
     pose_units = lambda r, t: wr * ((r - y_rot) ** 2).mean(-1) + wt * ((t - y_trans) ** 2).mean(-1)
     ground_v = weighted_mean(pose_units(rv, tv), q_v)
-    ground_p = weighted_mean(pose_units(rp, tp), step_ok)
+    ground_p = weighted_mean(pose_units(rp, tp), step_ok * qi_w)
     nll = lambda r, t, lv: gaussian_nll(r.detach(), y_rot, lv[..., 0]) + gaussian_nll(t.detach(), y_trans, lv[..., 1])
     textureless = blank * (1.0 - frozen)       # uniform / dark / cover: ~2.5% of the intervals, balanced with the rest
     has_tl = (textureless.sum() > 0).to(gt.dtype)
@@ -106,10 +119,25 @@ def pcm_terms(out, gt, q_v, blank, opt, frozen=None, pose_ref=None):
     var_v = 0.5 * (weighted_mean(nll_v, textureless) * has_tl
                    + weighted_mean(nll_v, (1.0 - frozen) * (1.0 - textureless)) * (2.0 - has_tl))
     var_p = nll(rp, tp, lv_p).mean()
-    still_loss = balanced_bce(sv, still, 1.0 - blank) + balanced_bce(sp, still, torch.ones_like(still))
-    x = xpred_loss(out['z_hat'], vb['z'], out['tau'][..., 0] / opt.dt, q_v * step_ok, out['zv_var'])
+    still_loss = balanced_bce(sv, still, 1.0 - blank) + balanced_bce(sp, still, qi_w)
+    steps = out['tau'][..., 0] / opt.dt
+    x_mask = q_v * qi_w * step_ok
+    max_steps = getattr(opt, 'xpred_max_steps', 0.0)
+    if max_steps > 0:
+        x_mask = x_mask * (steps <= max_steps).to(x_mask.dtype)
+    x = xpred_loss(out['z_hat'], vb['z'], steps, x_mask, out['zv_var'])
     rm, tm, _ = out['ro_mu']
-    fuse = weighted_mean(pose_units(rm, tm), torch.ones_like(q_v))
+    moving = torch.stack([(y_rot.norm(dim=-1) > ROT_MOVING), (y_trans.norm(dim=-1) > TRANS_MOVING)], -1).to(gt.dtype)
+    shut = frozen[..., None] * moving
+    if getattr(opt, 'fuse_balanced', False):
+        e_rot = ((rm - y_rot) ** 2).mean(-1)
+        e_trans = ((tm - y_trans) ** 2).mean(-1)
+        m_other = (1.0 - frozen) * (1.0 - textureless)
+        fuse_rot = _balanced_bucket_mean(e_rot, (m_other, textureless, shut[..., 0]))
+        fuse_trans = _balanced_bucket_mean(e_trans, (m_other, textureless, shut[..., 1]))
+        fuse = 0.5 * (wr + wt) * (fuse_rot + fuse_trans)
+    else:
+        fuse = weighted_mean(pose_units(rm, tm), torch.ones_like(q_v))
     ref = pose_ref if pose_ref is not None else gt.new_ones(())
     lam_x = adaptive_weight(opt.kappa_x, ref, x, XPRED_FLOOR)
     lam_s = adaptive_weight(opt.kappa_still, ref, still_loss, STILL_FLOOR)
@@ -120,9 +148,6 @@ def pcm_terms(out, gt, q_v, blank, opt, frozen=None, pose_ref=None):
     with torch.no_grad():     # mechanism monitors (epoch means in the log): blank vs clean, frozen vs clean
         pi = out['pi']
         clean = (q_v >= 1.0).to(gt.dtype) * (1.0 - blank)
-        # frozen intervals of a moving vehicle, per block (rotating / translating): there the image is confidently wrong
-        moving = torch.stack([(y_rot.norm(dim=-1) > ROT_MOVING), (y_trans.norm(dim=-1) > TRANS_MOVING)], -1).to(gt.dtype)
-        shut = frozen[..., None] * moving
         g_tr = (out['k'] * out['pi'])[..., 1]
         terms['gtr_clean'] = nan_mean(g_tr, clean)
         terms['gtr_blank'] = nan_mean(g_tr, textureless)

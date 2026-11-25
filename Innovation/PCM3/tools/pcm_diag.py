@@ -112,6 +112,8 @@ def run(model, part, device, schedule, blank=None, static=False, imu_swap=False,
             items = [('pose', pose), ('a', info['a']), ('elapsed', info['elapsed'])]
             if info.get('pose0') is not None:
                 items.append(('pose0', info['pose0']))
+            if info.get('s0') is not None:
+                items.append(('s0', info['s0']))
             items += [('pcm_' + key, v) for key, v in info.get('pcm', {}).items()]
             for key, v in items:
                 rec.setdefault(key, []).append(v[0].cpu().numpy())
@@ -238,9 +240,20 @@ def main():
         lvp, calls = o['pcm_lv_p'][:m, 1], o['elapsed'][:m, 0] / opt.dt
         ok = np.isfinite(err) & (err > 0)
         ok[0] = False
-        res[f'val_{seq}'] = dict(spearman_varp_err=spearman(lvp[ok], np.log(err[ok])),
-                                 partial_spearman_given_calls=partial_spearman(lvp[ok], np.log(err[ok]), calls[ok]),
-                                 n=int(ok.sum()))
+        val_rec = dict(spearman_varp_err=spearman(lvp[ok], np.log(err[ok])),
+                       partial_spearman_given_calls=partial_spearman(lvp[ok], np.log(err[ok]), calls[ok]),
+                       n=int(ok.sum()))
+        if 's0' in o and 'pose0' in o:
+            err_p0 = ((o['pose0'][:m, 3:] - gt[:m, 3:]) / opt.b_d) ** 2
+            err_p0 = err_p0.sum(1)
+            s0_tr = o['s0'][:m, 3:].mean(1)
+            ok0 = np.isfinite(err_p0) & (err_p0 > 0)
+            ok0[0] = False
+            val_rec.update(
+                spearman_s0_pose0_err=spearman(s0_tr[ok0], np.log(err_p0[ok0])),
+                partial_spearman_s0_given_calls=partial_spearman(s0_tr[ok0], np.log(err_p0[ok0]), calls[ok0]),
+            )
+        res[f'val_{seq}'] = val_rec
         print(seq, json.dumps(res[f'val_{seq}']), flush=True)
     normal = [s for s in tests if 'occlusion' not in s]
     flat = {}

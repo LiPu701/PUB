@@ -57,8 +57,8 @@ def summarize(payload, spec):
 
 def validate_checkpoint(ckpt, spec, policy, protocol):
     opt = ckpt['opt']
-    if opt.get('pcm_version') != 3:
-        raise ValueError('This suite accepts PCM v3 checkpoints only')
+    if opt.get('pcm_version') not in (3, 4):
+        raise ValueError('This suite accepts PCM v3/v4 checkpoints only')
     for key, expected in [('train_seq', spec['train']), ('val_seq', spec['val']), ('test_seq', spec['test'])]:
         if list(opt[key]) != expected:
             raise ValueError(f'{key} differs from frozen protocol: {opt[key]} != {expected}')

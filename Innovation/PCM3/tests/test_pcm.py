@@ -127,7 +127,7 @@ def test_v3_checkpoint_options_load_and_older_designs_are_refused():
 
 
 def test_single_preset_keeps_the_recipe_and_drops_the_v2_options():
-    assert sorted(PRESETS) == ['PCM3'] and build_parser().get_default('preset') == 'PCM3'
+    assert sorted(PRESETS) == ['PCM3', 'PCM4'] and build_parser().get_default('preset') == 'PCM3'
     a = vars(apply_preset(build_parser().parse_args([])))
     assert a['preset'] == 'PCM3' and a['pcm_version'] == 3 and a['lambda_fuse'] == 0.05 and a['pcm_complement']
     assert a['pcm_gate'] and a['pcm_tau_max'] == 9.0
@@ -383,9 +383,9 @@ def test_complement_carries_the_image_feature_scaled_by_the_gain():
     net = model.PCM_net
     assert net.complement and net.Phi[0].in_features == net.z_dim + 2 * 256
     assert not make_model('PCM3_nocomp').PCM_net.complement
-    x_i, zh, lv = torch.randn(3, 256), torch.randn(3, net.z_dim), torch.zeros(3, 2)
+    x_i, zh, lv = torch.randn(3, 256, device=DEVICE), torch.randn(3, net.z_dim, device=DEVICE), torch.zeros(3, 2, device=DEVICE)
     z_v = zh + net.eps_mean                                    # no innovation: only the complement differs
-    xa, xb = torch.randn(3, 256), torch.randn(3, 256)
+    xa, xb = torch.randn(3, 256, device=DEVICE), torch.randn(3, 256, device=DEVICE)
     fa, ia = net.fuse(x_i, zh, lv, z_v, lv, xa)
     fb, _ = net.fuse(x_i, zh, lv, z_v, lv, xb)
     assert float((fa - fb).abs().max()) > 1e-4                 # the image feature reaches Phi
@@ -406,9 +406,11 @@ def test_lstm_input_uses_the_detached_gain_and_mu_loss_the_live_one():
     """The pose loss must not open the gate (or raise the gain) to get more image: the LSTM input f reaches none of
     alpha, beta, a, c (sg g in mu and in the complement); mu_loss = sg(z_hat) + gain(g) * sg(eps) reaches only them."""
     net = make_model('PCM3').PCM_net.train()
-    x_i, zh, lv = torch.randn(3, 256), torch.randn(3, net.z_dim, requires_grad=True), torch.zeros(3, 2)
-    z_v = (zh.detach() + torch.randn(3, net.z_dim)).requires_grad_()
-    f, info = net.fuse(x_i, zh, lv, z_v, lv + 0.5, torch.randn(3, 256))
+    x_i = torch.randn(3, 256, device=DEVICE)
+    zh = torch.randn(3, net.z_dim, device=DEVICE, requires_grad=True)
+    lv = torch.zeros(3, 2, device=DEVICE)
+    z_v = (zh.detach() + torch.randn(3, net.z_dim, device=DEVICE)).requires_grad_()
+    f, info = net.fuse(x_i, zh, lv, z_v, lv + 0.5, torch.randn(3, 256, device=DEVICE))
     f.sum().backward()
     for n in FUSE_SCALARS:
         assert getattr(net, n).grad is None or float(getattr(net, n).grad.abs().max()) == 0.0, n
@@ -430,13 +432,13 @@ def test_gain_and_gate_start_at_the_v2_values_with_the_parameter_scale():
     alpha, beta = net.gain_params()
     a, c = net.gate_params()
     for v, ref in ((alpha, 1.0), (beta, 0.0), (a, 4.0), (c, 1.6)):
-        assert torch.allclose(v, torch.full((2,), ref), atol=1e-6)
-    assert torch.allclose(torch.sigmoid(a - c * 2.5), torch.full((2,), 0.5), atol=1e-6)     # pi = 0.5 at NIS 2.5
+        assert torch.allclose(v, torch.full((2,), ref, device=DEVICE), atol=1e-6)
+    assert torch.allclose(torch.sigmoid(a - c * 2.5), torch.full((2,), 0.5, device=DEVICE), atol=1e-6)     # pi = 0.5 at NIS 2.5
     with torch.no_grad():                                      # one unit of the raw parameter = PARAM_SCALE units
         net.gain_alpha.add_(0.1)
         net.gate_a.add_(0.1)
-    assert torch.allclose(net.gain_params()[0], torch.full((2,), 2.0)) and torch.allclose(net.gate_params()[0],
-                                                                                          torch.full((2,), 5.0))
+    assert torch.allclose(net.gain_params()[0], torch.full((2,), 2.0, device=DEVICE)) and torch.allclose(
+        net.gate_params()[0], torch.full((2,), 5.0, device=DEVICE))
 
 
 # ------------------------------------------------------------------ gradient plumbing and objectives
@@ -1002,3 +1004,100 @@ def test_still_probability_starts_at_the_prior_and_is_bayes_corrected():
     assert float(net.still_prob(torch.zeros(1))) == pytest.approx(net.STILL_PRIOR)
     logit = torch.tensor([math.log(net.STILL_PRIOR / (1 - net.STILL_PRIOR))])     # balanced-BCE logit of the prior
     assert float(net.still_prob(-logit)) == pytest.approx(0.5)
+
+
+# ------------------------------------------------------------------ PCM v4 improvements
+def _make_v4(*extra):
+    opt = apply_preset(build_parser().parse_args(
+        ['--preset', 'PCM4', '--img_w', str(IMG_W), '--img_h', str(IMG_H), '--b_R', '0.01', '--b_d', '0.5', *extra]))
+    torch.manual_seed(0)
+    return build_model(opt).to(DEVICE), opt
+
+
+def test_pcm4_preset_trains_both_stages_and_s0_is_causal():
+    model, opt = _make_v4()
+    assert opt.pcm_version == 4 and opt.use_qi_mask and opt.clean_ema_stats and opt.fuse_balanced
+    assert opt.pose0_uncertainty and opt.xpred_max_steps == 4.5 and opt.val_extra_modes == ['rand25', 'rand0']
+    assert model.U_pose0 is not None
+    imgs, imus, mask, gt, q = make_batch()
+    sched = torch.ones(B, T, device=DEVICE)
+    sched[:, 2:5] = 0.0
+    # Stage 1 forward/backward trains U_pose0 cleanly
+    model.train()
+    out1 = model.forward_train(imgs, imus, mask, stage=1, schedule=sched, q_v=q, q_i=q, blank=torch.zeros_like(q))
+    assert out1['s0'].shape == (B, T, 6)
+    terms1 = L.stage1_loss(out1, gt, q, opt, blank=torch.zeros_like(q), frozen=torch.zeros_like(q), q_i=q)
+    assert 'nll_s0' in terms1
+    terms1['total'].backward()
+    assert grad_norm(model.U_pose0.parameters()) > 0
+    # Stage 2 forward/backward trains Policy_net using 6-dim s0
+    model.zero_grad()
+    out2 = model.forward_train(imgs, imus, mask, stage=2, temp=1.0, q_v=q, q_i=q, blank=torch.zeros_like(q))
+    terms2 = L.stage2_loss(out2, gt, q, opt, blank=torch.zeros_like(q), frozen=torch.zeros_like(q), q_i=q)
+    terms2['total'].backward()
+    assert grad_norm(model.Policy_net.parameters()) > 0 and grad_norm(model.U_pose0.parameters()) > 0
+    # Causality: changing current images cannot alter pose0 or s0 during inference
+    model.eval()
+    imgs_alt = torch.randn_like(imgs)
+    res_a, _ = model.forward_infer(imgs, imus, mask, schedule=torch.zeros(B, T, device=DEVICE))
+    res_b, _ = model.forward_infer(imgs_alt, imus, mask, schedule=torch.zeros(B, T, device=DEVICE))
+    # Step 0 is forced visual (so step 1+ depends on step 0 state), check step 0 pose0 & s0 directly
+    assert torch.allclose(res_a['pose0'][:, 0], res_b['pose0'][:, 0], atol=1e-6)
+    assert torch.allclose(res_a['s0'][:, 0], res_b['s0'][:, 0], atol=1e-6)
+
+
+def test_pcm4_qi_mask_blocks_corrupted_imu_aux_losses():
+    model, opt = _make_v4()
+    model.train()
+    imgs, imus, mask, gt, q = make_batch()
+    sched = torch.ones(B, T, device=DEVICE)
+    out = model.forward_train(imgs, imus, mask, stage=1, schedule=sched, q_v=q, q_i=torch.zeros_like(q))
+    terms = L.stage1_loss(out, gt, q, opt, q_i=torch.zeros_like(q))
+    assert float(terms['ground_p']) == 0.0 and float(terms['xpred']) == 0.0
+    assert float(terms['pose']) > 0.0  # main fusion loss still supervises pose1
+
+
+def test_pcm4_clean_ema_ignores_blank_frames():
+    model, opt = _make_v4()
+    model.train()
+    imgs, imus, mask, _, q = make_batch()
+    n_var_before = float(model.PCM_net.zv_var_n)
+    n_eps_before = float(model.PCM_net.eps_mean_n)
+    model.forward_train(imgs, imus, mask, stage=1, schedule=torch.ones(B, T, device=DEVICE),
+                        q_v=torch.zeros_like(q), q_i=q, blank=torch.ones_like(q))
+    assert float(model.PCM_net.zv_var_n) == n_var_before and float(model.PCM_net.eps_mean_n) == n_eps_before
+
+
+def test_pcm4_balanced_fuse_boosts_rare_frozen_gradient():
+    model_v3 = make_model('PCM3').train()
+    model_v4, opt_v4 = _make_v4()
+    model_v4.train()
+    imgs, imus, mask, gt, q = make_batch(b=8, t=T)
+    gt = gt * 200.0  # clearly moving so frozen frames trigger moving-frozen mask
+    blank = torch.zeros(8, T, device=DEVICE)
+    frozen = torch.zeros(8, T, device=DEVICE)
+    blank[0, 1:3] = 1.0
+    frozen[0, 1:3] = 1.0
+    sched = torch.ones(8, T, device=DEVICE)
+    out3 = model_v3.forward_train(imgs, imus, mask, stage=1, schedule=sched)
+    out4 = model_v4.forward_train(imgs, imus, mask, stage=1, schedule=sched, q_v=q, q_i=q, blank=blank)
+    t3 = L.stage1_loss(out3, gt, q, model_v3.opt, blank=blank, frozen=frozen)
+    t4 = L.stage1_loss(out4, gt, q, opt_v4, blank=blank, frozen=frozen, q_i=q)
+    t3['fuse'].backward()
+    t4['fuse'].backward()
+    g3_tr = float(model_v3.PCM_net.gate_c.grad[1].abs())
+    g4_tr = float(model_v4.PCM_net.gate_c.grad[1].abs())
+    assert g4_tr > 2.0 * g3_tr
+
+
+def test_pcm4_xpred_max_steps_masks_long_skips():
+    model, opt = _make_v4('--xpred_max_steps', '1.5')
+    model.train()
+    imgs, imus, mask, gt, q = make_batch(b=2, t=6)
+    sched = torch.zeros(2, 6, device=DEVICE)
+    sched[:, 0] = 1.0   # steps = [1, 1, 2, 3, 4, 5]; step 0 excluded by t0_from_step=1, only step 1 has steps==1 <= 1.5
+    out = model.forward_train(imgs, imus, mask, stage=1, schedule=sched, q_v=q, q_i=q)
+    # Set xpred_max_steps = 0.5 -> no step >= 1 qualifies, xpred must be exact 0.0
+    opt.xpred_max_steps = 0.5
+    terms = L.stage1_loss(out, gt, q, opt, q_i=q)
+    assert float(terms['xpred']) == 0.0

@@ -18,19 +18,29 @@ def pose_loss_per_step(pose, gt):
     return ANGLE_WEIGHT * angle + trans
 
 
-def stage1_loss(out, gt, q_v, opt, blank=None, frozen=None):
+def pose0_nll(pose0, gt, s0, b_R, b_d):
+    """Per-axis diagonal Gaussian NLL on the actual no-visual candidate pose0 (detached mean)."""
+    e = torch.cat([(pose0[..., :3].detach() - gt[..., :3]) / b_R,
+                   (pose0[..., 3:].detach() - gt[..., 3:]) / b_d], dim=-1)
+    return 0.5 * (e ** 2 * torch.exp(-s0) + s0).mean()
+
+
+def stage1_loss(out, gt, q_v, opt, blank=None, frozen=None, q_i=None):
     terms = {'pose': pose_loss_per_step(out['pose1'], gt).mean()}
     total = terms['pose']
     k = opt.t0_from_step     # T^0 from the zero state is unobservable, see config
     if 'pose0' in out:
         terms['pose0'] = pose_loss_per_step(out['pose0'][:, k:], gt[:, k:]).mean()
         total = total + opt.lambda_0 * terms['pose0']
-    terms.update(pcm_terms(out, gt, q_v, blank, opt, frozen, pose_ref=terms['pose']))
+    if 's0' in out and 'pose0' in out:
+        terms['nll_s0'] = pose0_nll(out['pose0'][:, k:], gt[:, k:], out['s0'][:, k:], opt.b_R, opt.b_d)
+        total = total + getattr(opt, 'lambda_s0', 0.05) * terms['nll_s0']
+    terms.update(pcm_terms(out, gt, q_v, blank, opt, frozen, pose_ref=terms['pose'], q_i=q_i))
     terms['total'] = total + terms['pcm']
     return terms
 
 
-def stage2_loss(out, gt, q_v, opt, blank=None, frozen=None):
+def stage2_loss(out, gt, q_v, opt, blank=None, frozen=None, q_i=None):
     a = out['a'][..., 0]
     l0 = pose_loss_per_step(out['pose0'], gt)
     l1 = pose_loss_per_step(out['pose1'], gt)
@@ -38,8 +48,12 @@ def stage2_loss(out, gt, q_v, opt, blank=None, frozen=None):
     terms = {'select': ((1.0 - a) * l0.detach() + a * l1.detach()).mean()}
     terms['pose'] = l1.mean() + opt.lambda_0 * l0[:, k:].mean() + terms['select']
     terms['cost'] = opt.c_extra * out['p'].mean()      # C_base is constant here and enters the report
-    terms.update(pcm_terms(out, gt, q_v, blank, opt, frozen, pose_ref=l1.mean()))
-    terms['total'] = terms['pose'] + opt.lambda_c * terms['cost'] + opt.eta_r * terms['pcm']
+    terms.update(pcm_terms(out, gt, q_v, blank, opt, frozen, pose_ref=l1.mean(), q_i=q_i))
+    total = terms['pose'] + opt.lambda_c * terms['cost'] + opt.eta_r * terms['pcm']
+    if 's0' in out and 'pose0' in out:
+        terms['nll_s0'] = pose0_nll(out['pose0'][:, k:], gt[:, k:], out['s0'][:, k:], opt.b_R, opt.b_d)
+        total = total + getattr(opt, 'lambda_s0', 0.05) * terms['nll_s0']
+    terms['total'] = total
     return terms
 
 

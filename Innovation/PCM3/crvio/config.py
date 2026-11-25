@@ -26,12 +26,38 @@ PRESETS = {
     # stillness blocks), with a learned gain correction and gate trained by the fusion loss, plus the image feature
     # scaled by the detached translation gain (the gated complement of PCM+). See crvio/pcm.py.
     'PCM3': dict(pcm_complement=True),
+    # PCM v4: fixes stage-1 gate class imbalance (fuse_balanced), binds uncertainty head to actual pose0 (pose0_uncertainty),
+    # connects q_i masking and clean EMA stats, caps L_x skip horizon (xpred_max_steps), and logs rand25/rand0 in stage-1 val.
+    'PCM4': dict(
+        pcm_complement=True,
+        pcm_version=4,
+        use_qi_mask=True,
+        clean_ema_stats=True,
+        fuse_balanced=True,
+        pose0_uncertainty=True,
+        xpred_max_steps=4.5,
+        val_extra_modes=['rand25', 'rand0'],
+    ),
 }
 
 # Values for option keys that a checkpoint's opt may lack: test_crvio.py and tools/pcm_diag.py build the model from
-# ckpt['opt']. Every v3 checkpoint carries the full v3 option set, so this is empty; an option added later goes here
-# with the value that reproduces the earlier behaviour. Never add pcm_version: checkpoints without it are PCM v1 / v2.
-CKPT_DEFAULTS = dict()
+# ckpt['opt']. Earlier v3 checkpoints lack the v4 switches below, so defaulting them to the exact v3 behaviour keeps
+# v3 checkpoints bit-identical. Never add pcm_version here: checkpoints without it are PCM v1 / v2.
+CKPT_DEFAULTS = dict(
+    use_qi_mask=False,
+    clean_ema_stats=False,
+    fuse_balanced=False,
+    pose0_uncertainty=False,
+    xpred_max_steps=0.0,
+    lambda_s0=0.05,
+    val_extra_modes=[],
+)
+
+PRESET_FALLBACKS = dict(
+    pcm_version=3,
+    pcm_complement=True,
+    **CKPT_DEFAULTS,
+)
 
 
 def str2bool(v):
@@ -111,11 +137,25 @@ def build_parser():
                         'cannot train the estimator')
     p.add_argument('--max_skip', type=int, default=0, help='safety fallback, report separately; 0 = off')
 
-    # PCM v3 (crvio/pcm.py, crvio/pcm_losses.py)
-    p.add_argument('--pcm_version', type=int, default=3,
-                   help='written into the checkpoint opt; crvio.vio.build_model builds version 3 only')
+    # PCM v3 / v4 (crvio/pcm.py, crvio/pcm_losses.py)
+    p.add_argument('--pcm_version', type=int, default=None,
+                   help='written into the checkpoint opt; None uses preset default (3 for PCM3, 4 for PCM4)')
     p.add_argument('--pcm_complement', type=str2bool, default=None,
                    help='PCM+: Phi also reads sg(pi * k_trans) * x_v (gated image feature); None keeps the preset')
+    p.add_argument('--use_qi_mask', type=str2bool, default=None,
+                   help='mask prior aux losses (ground_p, xpred, still_p) by q_i on severely degraded IMU')
+    p.add_argument('--clean_ema_stats', type=str2bool, default=None,
+                   help='update zv_var and eps_mean EMA only on clean/light non-blank intervals')
+    p.add_argument('--fuse_balanced', type=str2bool, default=None,
+                   help='class-balance L_fuse over normal/textureless/moving-frozen intervals and equalize rot/trans scales')
+    p.add_argument('--pose0_uncertainty', type=str2bool, default=None,
+                   help='predict 6-DoF log-variance directly from pose0 LSTM state h0 and feed it to Policy_net')
+    p.add_argument('--lambda_s0', type=float, default=None,
+                   help='weight of the pose0 diagonal Gaussian NLL when --pose0_uncertainty is enabled')
+    p.add_argument('--xpred_max_steps', type=float, default=None,
+                   help='>0: apply xpred_loss only on intervals with skip steps <= this cap (e.g. 4.5)')
+    p.add_argument('--val_extra_modes', nargs='*', default=None,
+                   help='extra stage-1 validation modes to monitor (subset of rand25, rand0)')
     p.add_argument('--pcm_blocks', default='16,32,8,0',
                    help='code blocks rotation,translation,stillness,free (free has no grounding; 0 since review 2)')
     p.add_argument('--pcm_gate', type=str2bool, default=True,
@@ -192,10 +232,13 @@ def build_parser():
 
 
 def apply_preset(opt):
-    """Preset values fill what the command line left open."""
+    """Preset values fill what the command line left open; remaining None keys take PCM3 fallbacks."""
     for key, value in PRESETS[opt.preset].items():
         if getattr(opt, key, None) is None:
-            setattr(opt, key, value)
+            setattr(opt, key, list(value) if isinstance(value, list) else value)
+    for key, value in PRESET_FALLBACKS.items():
+        if getattr(opt, key, None) is None:
+            setattr(opt, key, list(value) if isinstance(value, list) else value)
     opt.fusion = 'pcm'      # saved with the checkpoint: crvio.vio.build_model dispatches on it
     from .pcm import parse_blocks
     parse_blocks(opt.pcm_blocks)

@@ -149,16 +149,28 @@ class PredictiveCommonMotion(nn.Module):
                 'c': c.detach().clone(), 'q': self.q().detach().clone()}
 
     @torch.no_grad()
-    def update_eps_mean(self, eps, momentum=0.99):
-        """EMA of the innovation mean (z_v - z_hat over every interval of the batch, bias-corrected start)."""
+    def update_eps_mean(self, eps, momentum=0.99, mask=None):
+        """EMA of the innovation mean (z_v - z_hat over valid intervals of the batch, bias-corrected start)."""
+        flat = eps.reshape(-1, eps.shape[-1]).float()
+        if mask is not None:
+            sel = mask.reshape(-1) > 0.5
+            if not sel.any():
+                return
+            flat = flat[sel]
         self.eps_mean_n += 1
         m = min(momentum, 1.0 - 1.0 / float(self.eps_mean_n))
-        self.eps_mean.mul_(m).add_(eps.reshape(-1, eps.shape[-1]).float().mean(0), alpha=1.0 - m)
+        self.eps_mean.mul_(m).add_(flat.mean(0), alpha=1.0 - m)
 
     @torch.no_grad()
-    def update_zv_var(self, z_v, momentum=0.99):
-        """EMA of the per-dimension variance of z_v over training batches (bias-corrected start)."""
-        var = z_v.reshape(-1, z_v.shape[-1]).float().var(0, unbiased=False)
+    def update_zv_var(self, z_v, momentum=0.99, mask=None):
+        """EMA of the per-dimension variance of z_v over valid intervals of training batches (bias-corrected start)."""
+        flat = z_v.reshape(-1, z_v.shape[-1]).float()
+        if mask is not None:
+            sel = mask.reshape(-1) > 0.5
+            if sel.sum() < 2:
+                return
+            flat = flat[sel]
+        var = flat.var(0, unbiased=False)
         self.zv_var_n += 1
         m = min(momentum, 1.0 - 1.0 / float(self.zv_var_n))
         self.zv_var.mul_(m).add_(var, alpha=1.0 - m)

@@ -136,11 +136,13 @@ def train_epoch(model, optimizer, loader, stage, temp, perturb_cfg, device, opt,
         optimizer.zero_grad()
         if stage == 1:
             schedule = L.stage1_schedule(imgs.shape[0], imgs.shape[1] - 1, opt, device)
-            out = model.forward_train(imgs, imus, imu_mask, stage=1, schedule=schedule)
-            terms = L.stage1_loss(out, gts, q_v, opt, blank=blank, frozen=frozen)
+            out = model.forward_train(imgs, imus, imu_mask, stage=1, schedule=schedule,
+                                      q_v=q_v, q_i=q_i, blank=blank)
+            terms = L.stage1_loss(out, gts, q_v, opt, blank=blank, frozen=frozen, q_i=q_i)
         else:
-            out = model.forward_train(imgs, imus, imu_mask, stage=2, temp=temp)
-            terms = L.stage2_loss(out, gts, q_v, opt, blank=blank, frozen=frozen)
+            out = model.forward_train(imgs, imus, imu_mask, stage=2, temp=temp,
+                                      q_v=q_v, q_i=q_i, blank=blank)
+            terms = L.stage2_loss(out, gts, q_v, opt, blank=blank, frozen=frozen, q_i=q_i)
 
         loss = terms['total']
         if not torch.isfinite(loss):
@@ -309,14 +311,27 @@ def main():
 
             if (ep + 1) % opt.eval_every == 0 or ep == epochs - 1:
                 # Monitoring only: the last epoch is the result. The policy is untrained in stage 1, so stage 1
-                # always validates at full vision.
+                # always validates at full vision (plus optional RNG-isolated rand25/rand0 monitors).
+                eval_model = ema.model if ema is not None else model
                 policy_fn = make_policy_fn('all') if stage == 1 and opt.use_policy else None
-                errors = evaluator.evaluate(ema.model if ema is not None else model, device, policy_fn=policy_fn)
+                errors = evaluator.evaluate(eval_model, device, policy_fn=policy_fn)
                 m = errors['mean']
                 if m['t_rel'] < best_val:      # kept for reference; the result is still the last epoch
                     best_val = m['t_rel']
                     save(f'stage{stage}_best.pth', stage, ep)
                 logger.info(f'stage {stage} epoch {ep} VAL ' + ' '.join(f'{k}={v:.4f}' for k, v in m.items()))
+                if stage == 1 and opt.val_extra_modes:
+                    saved_rng = rng_state(device, loader_gen)
+                    for mode in opt.val_extra_modes:
+                        p_val = {'rand25': 0.25, 'rand0': 0.0}.get(mode)
+                        if p_val is None:
+                            continue
+                        val_gen = torch.Generator(device=device).manual_seed(0)
+                        em = evaluator.evaluate(
+                            eval_model, device, policy_fn=make_policy_fn('random', p_val, generator=val_gen)
+                        )['mean']
+                        logger.info(f'stage {stage} epoch {ep} VAL_{mode} ' + ' '.join(f'{k}={v:.4f}' for k, v in em.items()))
+                    set_rng_state(saved_rng, device, loader_gen)
             save(f'stage{stage}_last.pth', stage, ep, optimizer)
             if ep == opt.stop_after_epoch:
                 logger.info(f'stopping after epoch {ep} (--stop_after_epoch)')

@@ -19,6 +19,7 @@ parameters() order that --resume optimizer states and the EMA rely on) and the o
 rename or reorder: tests/test_pcm.py checks them against tests/data/pcm3_state_keys.json (PCM v3; v1 / v2
 checkpoints do not load and are refused by build_model).
 """
+import math
 from typing import NamedTuple, Optional
 
 import torch
@@ -26,7 +27,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from model import Encoder, initialization
-from .pcm import PredictiveCommonMotion, _branch, parse_blocks
+from .pcm import PredictiveCommonMotion, _branch, bounded_logvar, parse_blocks
 
 
 class VIOState(NamedTuple):
@@ -86,10 +87,17 @@ class PCMVIO(nn.Module):
         self.Policy_net = CallPolicy(self.PCM_net.z_dim + H + 6 + 1) if opt.use_policy else None
         # Rotation shortcut from the integrated gyro of each interval; zero here, least squares in train_crvio.py.
         self.gyro_W = nn.Linear(3, 3, bias=False) if getattr(opt, 'gyro_shortcut', False) else None
+        # PCM v4: 6-DoF log-variance head bound directly to the actual no-visual candidate (pose0 / h0).
+        self.U_pose0 = nn.Sequential(
+            nn.LayerNorm(H), nn.Linear(H, 128), nn.LeakyReLU(0.1, inplace=True), nn.Linear(128, 6)
+        ) if getattr(opt, 'pose0_uncertainty', False) else None
 
         initialization(self)
         if self.gyro_W is not None:
             nn.init.zeros_(self.gyro_W.weight)
+        if self.U_pose0 is not None:
+            nn.init.zeros_(self.U_pose0[-1].weight)
+            nn.init.constant_(self.U_pose0[-1].bias, math.log(8.0 / 6.0))   # bounded_logvar(-8, 6) = 0
         self.PCM_net.reset_heads()
 
     # ------------------------------------------------------------------ encoders
@@ -155,8 +163,13 @@ class PCMVIO(nn.Module):
             pose = pose + F.pad(self.gyro_W(gyro), (0, 3))
         return pose, h1, c1
 
-    def _policy_logits(self, ib, h_top, elapsed):
-        z_hat, signal = ib['z_hat'], F.pad(ib['lv_p'], (0, 4)).detach()
+    def _pose0_logvar(self, h0_top):
+        """6-DoF log-variance bound directly to the actual no-visual LSTM output state h0 (detached)."""
+        return bounded_logvar(self.U_pose0(h0_top.detach()), lo=-8.0, hi=6.0)
+
+    def _policy_logits(self, ib, h_top, elapsed, s0=None):
+        signal = s0.detach() if s0 is not None else F.pad(ib['lv_p'], (0, 4)).detach()
+        z_hat = ib['z_hat']
         if self.opt.policy_signal == 'zero':
             signal = torch.zeros_like(signal)
         if self.opt.policy_detach_features:
@@ -173,7 +186,7 @@ class PCMVIO(nn.Module):
         return VIOState(zeros, zeros.clone(), torch.zeros(B, 1, device=device))
 
     # ------------------------------------------------------------------ training path
-    def forward_train(self, imgs, imus, imu_mask, stage, temp=1.0, schedule=None):
+    def forward_train(self, imgs, imus, imu_mask, stage, temp=1.0, schedule=None, q_v=None, q_i=None, blank=None):
         """Both candidates at every interval; the visual encoder runs on all intervals.
         stage=1: a_t from `schedule` (B, T), first interval always visual. stage=2: a_t from the policy via
         straight-through Gumbel-Softmax. The state is committed along the selected path in both stages.
@@ -190,7 +203,7 @@ class PCMVIO(nn.Module):
 
         h, c, tau = self.init_state(B, imgs.device)
         need_no_visual = stage == 2 or schedule is not None
-        rec = {k: [] for k in ('pose0', 'pose1', 'a', 'p', 'tau', 'z_hat', 'lv_p', 'k', 'pi', 'nis', 'mu_loss',
+        rec = {k: [] for k in ('pose0', 'pose1', 's0', 'a', 'p', 'tau', 'z_hat', 'lv_p', 'k', 'pi', 'nis', 'mu_loss',
                                'p_still')}
         for t in range(T):
             h_top = h[-1]
@@ -200,12 +213,15 @@ class PCMVIO(nn.Module):
             g_t = None if gyro is None else gyro[:, t]
             f1, finfo = self._fuse(ib, vb)
             pose1, h1, c1 = self._decode(f1, h, c, g_t, finfo['p_still'])      # from h_{t-1}, never from h0
+            s0 = None
             if need_no_visual:
                 f0, info0 = self._fuse(ib)
                 pose0, h0, c0 = self._decode(f0, h, c, g_t, info0['p_still'])
+                if self.U_pose0 is not None:
+                    s0 = self._pose0_logvar(h0[-1])
             forced = t == 0
             if stage == 2 and not forced:
-                logits = self._policy_logits(ib, h_top, elapsed)
+                logits = self._policy_logits(ib, h_top, elapsed, s0=s0)
                 a = F.gumbel_softmax(logits, tau=temp, hard=True, dim=-1)[:, :1]
                 rec['p'].append(F.softmax(logits, -1)[:, :1])
             else:
@@ -217,6 +233,8 @@ class PCMVIO(nn.Module):
             rec['pose1'].append(pose1); rec['a'].append(a); rec['tau'].append(elapsed)
             if need_no_visual:
                 rec['pose0'].append(pose0)
+                if s0 is not None:
+                    rec['s0'].append(s0)
             # finfo of the fused candidate T^1 (vision exists at every training interval)
             rec['z_hat'].append(ib['z_hat']); rec['lv_p'].append(ib['lv_p'])
             rec['k'].append(finfo['k']); rec['pi'].append(finfo['pi']); rec['nis'].append(finfo['nis'])
@@ -229,8 +247,16 @@ class PCMVIO(nn.Module):
         out['ro_p'] = self.PCM_net.readout(out['z_hat'])
         out['ro_mu'] = self.PCM_net.readout(out['mu_loss'], detach_params=True)
         if self.training:
-            self.PCM_net.update_zv_var(vb_all['z'].detach())
-            self.PCM_net.update_eps_mean(vb_all['z'].detach() - out['z_hat'].detach())
+            if getattr(self.opt, 'clean_ema_stats', False) and q_v is not None:
+                v_ok = q_v >= 1.0
+                if blank is not None:
+                    v_ok = v_ok & (blank < 0.5)
+                pair_ok = v_ok & (q_i >= 1.0) if q_i is not None else v_ok
+                self.PCM_net.update_zv_var(vb_all['z'].detach(), mask=v_ok)
+                self.PCM_net.update_eps_mean(vb_all['z'].detach() - out['z_hat'].detach(), mask=pair_ok)
+            else:
+                self.PCM_net.update_zv_var(vb_all['z'].detach())
+                self.PCM_net.update_eps_mean(vb_all['z'].detach() - out['z_hat'].detach())
         out['zv_var'] = self.PCM_net.zv_var.clone()
         out['fuse_params'] = self.PCM_net.fuse_params()
         out['vb'] = vb_all
@@ -257,17 +283,19 @@ class PCMVIO(nn.Module):
 
         full_visual = self.Policy_net is None and policy_fn is None \
             and (force_visual is None or bool(force_visual.all()))
-        pose0, h0, c0 = None, None, None
-        if not full_visual:
+        pose0, h0, c0, s0 = None, None, None, None
+        if not full_visual or self.U_pose0 is not None:
             f0, info0 = self._fuse(ib)
             pose0, h0, c0 = self._decode(f0, h, c, gyro, info0['p_still'])
+            if self.U_pose0 is not None:
+                s0 = self._pose0_logvar(h0[-1])
 
         if force_visual is not None:
             a, p = force_visual, None
         elif policy_fn is not None:
-            a, p = policy_fn(None, elapsed)      # comparison policies: (s, elapsed); PCM has no s
+            a, p = policy_fn(s0, elapsed)
         elif self.Policy_net is not None:
-            p = F.softmax(self._policy_logits(ib, h_top, elapsed), -1)[:, :1]
+            p = F.softmax(self._policy_logits(ib, h_top, elapsed, s0=s0), -1)[:, :1]
             a = self._decide(p, rule)
         else:
             a, p = imu_window.new_ones(B, 1), None
@@ -285,14 +313,14 @@ class PCMVIO(nn.Module):
             self.PCM_net.diag_fill(diag, idx, finfo, vb['z'], vb['lv_v'])
             pose1, h1, c1 = self._decode(f1, h[:, idx], c[:, idx], None if gyro is None else gyro[idx],
                                          finfo['p_still'])
-            if full_visual:
+            if full_visual and pose0 is None:
                 pose, h_new, c_new = pose1, h1, c1
             else:
                 pose, h_new, c_new = pose0.clone(), h0.clone(), c0.clone()
                 pose[idx], h_new[:, idx], c_new[:, idx] = pose1, h1, c1
 
         new_state = VIOState(h_new, c_new, (1.0 - a) * elapsed)
-        info = {'a': a, 'p': p, 'pose0': pose0, 'elapsed': elapsed, 'pcm': diag}
+        info = {'a': a, 'p': p, 'pose0': pose0, 's0': s0, 'elapsed': elapsed, 'pcm': diag}
         return pose, new_state, info
 
     @torch.no_grad()
@@ -305,7 +333,7 @@ class PCMVIO(nn.Module):
             imu_mask = torch.ones(*imus.shape[:2], 1, device=imus.device, dtype=imus.dtype)
         windows = self.imu_windows(imus, imu_mask, T)
         state = self.init_state(B, imgs.device) if state is None else state
-        rec = {'pose': [], 'a': [], 'p': [], 'pose0': [], 'elapsed': []}
+        rec = {'pose': [], 'a': [], 'p': [], 'pose0': [], 's0': [], 'elapsed': []}
         for t in range(T):
             force = None
             if t == 0 and is_first:
@@ -317,6 +345,8 @@ class PCMVIO(nn.Module):
             rec['pose'].append(pose)
             if info['pose0'] is not None:
                 rec['pose0'].append(info['pose0'])
+            if info['s0'] is not None:
+                rec['s0'].append(info['s0'])
             rec['a'].append(info['a'])
             rec['elapsed'].append(info['elapsed'])
             if info['p'] is not None:
@@ -332,15 +362,15 @@ PCM12_SNAPSHOT = '/root/VIO/snapshot_pcm12_20261111'     # PCM v1 / v2: presets 
 
 
 def build_model(opt):
-    """PCMVIO for PCM v3 options (opt.fusion == 'pcm', opt.pcm_version == 3); older checkpoints are refused."""
+    """PCMVIO for PCM v3 / v4 options (opt.fusion == 'pcm', opt.pcm_version in (3, 4)); older checkpoints are refused."""
     fusion = getattr(opt, 'fusion', None)
     if fusion != 'pcm':
         raise ValueError(f"preset {getattr(opt, 'preset', '?')} (fusion={fusion}) is an older design that this code no "
                          f"longer serves; evaluate its checkpoints with the frozen snapshot: cd {LEGACY_SNAPSHOT} && "
                          f"python test_crvio.py --ckpt <checkpoint> ...")
     version = getattr(opt, 'pcm_version', None)
-    if version != 3:
+    if version not in (3, 4):
         raise ValueError(f"preset {getattr(opt, 'preset', '?')} is PCM v1 / v2 (pcm_version={version}); this code builds "
-                         f"PCM v3 only. Evaluate old PCM / PCMC checkpoints with the snapshot: cd {PCM12_SNAPSHOT} && "
+                         f"PCM v3/v4 only. Evaluate old PCM / PCMC checkpoints with the snapshot: cd {PCM12_SNAPSHOT} && "
                          f"python test_crvio.py --ckpt <checkpoint> ...")
     return PCMVIO(opt)
