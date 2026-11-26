@@ -1235,3 +1235,28 @@ def test_pcm5_fuse_frozen_weight_amplifies_gate_closing_grad():
     grad1, = torch.autograd.grad(fuse_loss(), net.gate_c)
     assert grad4[1] < grad1[1] < 0
     assert float(grad4[1] / grad1[1]) == pytest.approx(1.6)  # 4/5 vs 1/2 with two non-empty buckets
+
+
+def test_pcm5_frozen_estimator_keeps_weights_and_buffers_unchanged():
+    model = make_model('PCM5', '--stage', '2', '--s0_use_xi', 'false', '--lr_est', '0', '--freeze_est_epochs', '1')
+    optm = RC.make_optimizer(RC.param_groups(model, 2, model.opt), model.opt)
+    for g in optm.param_groups:
+        if g['name'].startswith('est'):
+            for p in g['params']:
+                p.requires_grad = False
+    model.train()
+    for mod in RC.visual_encoder_modules(model):
+        mod.eval()
+    model.Feature_net.inertial_encoder.eval()
+    model.rnn_drop_out.eval()
+    before = {k: v.detach().clone() for k, v in model.state_dict().items() if not k.startswith('Policy_net.')}
+    imgs, imus, mask, gt, q = make_batch()
+    optm.zero_grad()
+    out = model.forward_train(imgs, imus, mask, stage=2, temp=2.0, q_v=q)
+    terms = L.stage2_loss(out, gt, q, model.opt)
+    terms['total'].backward()
+    assert grad_norm(model.Policy_net.parameters()) > 0.0
+    optm.step()
+    after = model.state_dict()
+    for k, v in before.items():
+        assert torch.equal(v, after[k]), k

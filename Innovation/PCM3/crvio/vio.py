@@ -307,7 +307,7 @@ class PCMVIO(nn.Module):
         out['ro_v'] = self.PCM_net.readout(vb_all['z'])
         out['ro_p'] = self.PCM_net.readout(out['z_hat'])
         out['ro_mu'] = self.PCM_net.readout(out['mu_loss'], detach_params=True)
-        if self.training:
+        if self.training and any(p.requires_grad for p in self.PCM_net.parameters()):
             if getattr(self.opt, 'clean_ema_stats', False) and q_v is not None:
                 v_ok = q_v >= 1.0
                 if blank is not None:

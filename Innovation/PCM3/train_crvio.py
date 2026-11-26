@@ -296,19 +296,23 @@ def main():
         total = epochs * iters
         for ep in range(first_ep, epochs):
             temp = 1.0
+            freeze_est = False
             if stage == 2:
                 temp = opt.temp_init * math.exp(-opt.eta * ep)
                 if opt.freeze_est_epochs > 0:
-                    freeze = ep < opt.freeze_est_epochs
+                    freeze_est = ep < opt.freeze_est_epochs
                     for g in optimizer.param_groups:
                         if g['name'].startswith('est'):
                             for p in g['params']:
-                                p.requires_grad = not freeze
+                                p.requires_grad = not freeze_est
 
             model.train()
             if stage == 2 and opt.stage2_freeze_visual:
                 for m in visual_encoder_modules(model):    # fixed features: no dropout, no BatchNorm updates
                     m.eval()
+            if freeze_est:
+                model.Feature_net.inertial_encoder.eval()
+                model.rnn_drop_out.eval()
             stats = train_epoch(model, optimizer, loader, stage, temp, perturb_cfg, device, opt,
                                 logger, ep, (ep * iters, total, warmup), ema=ema)
             lrs = ' '.join(f"lr_{g['name']}={g['lr']:.2e}" for g in optimizer.param_groups)
