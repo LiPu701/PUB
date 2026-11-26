@@ -31,7 +31,7 @@
 | `m3_occlusion01` (`full`) | 29.14 / 26.00 | 48.64 / 155.84 | **14.45** / 22.24 | 14.62 / 19.81 | — | 23.89 / 19.27 | 29.96 / **17.60** |
 
 > 注：PCM3 / PCM3 nox / `bmr_g` 数据摘自 `Innovation/PCM3/docs/PROGRESS.md`（学长已有地面一阶段记录），作为同口径参照。
-> PCM4 总览采用二阶段最终权重（详情见第 7 节）；PCM5 Phase 1 复用 PCM4 一阶段权重仅重训二阶段新策略（详情与 `policy_signal=zero` 消融见第 8 节）。
+> PCM4 总览采用二阶段最终权重（详情见第 7 节）；PCM5 Phase 1 复用 PCM4 一阶段权重仅重训二阶段新策略（详情与 `policy_signal=zero` 消融见第 8 节）；PCM5 路径 A 冻结 PCM4 二阶段估计器仅训新策略 20 轮，同主干下 `learned` 降至 **`6.48 / 15.36`**（32.12% 用量）、`match25` 降至 **`6.63 / 15.94`**（25.80% 用量，详情见第 9 节）。
 
 ---
 
@@ -297,5 +297,53 @@
 3. **跨权重估计主干对比说明**：
    - 同源于 `pcm4_ground_s1_gpu4_s0`，本次二阶段在均匀稀疏调用分布下微调估计器（`lr_est=1e-5`）后，各固定预算模式的 `r_rel` 全面优于 PCM4 二阶段（如 `rand25 15.28` vs `16.26`、`full 17.89` vs `19.13`），但固定预算 `t_rel` 略高（如 `full 7.08%` vs `6.38%`、`interval4 7.25%` vs `6.57%`）。
 4. **下一步结论**：Phase 1 已达标，具备进入 [IMPROVE.md](IMPROVE.md) **Phase 2** 的条件——开启 `--fuse_frozen_weight 4.0 --s0_use_xi true` 从头训练完整 PCM5 一阶段 + 二阶段，重点解决遮挡/冻结门控抑制不足与 `U_pose0` 跨平台偏移问题，使 `s0` 在 `t_rel` 与 `r_rel` 上对 `policy_signal=zero` 取得全面净增益。
+
+---
+
+## 9. 实验记录 #5：PCM5 路径 A 冻结主干纯策略快验（`pcm5_pathA_frozen_gpu2_s0`，seed 0）
+
+### 9.1 实验目的、配置与数据隔离说明
+
+- **实验定位**：针对第 8 节 `PCM5 Phase 1` 中估计器微调导致固定预算主干平移漂移 `+0.65%` 的现象，直接加载 `PCM4` 二阶段已收敛的强主干（`results/pcm4_ground_s2_gpu0_s0/checkpoints/stage2_last.pth`，`full 6.38%` / `interval4 6.57%`），**完全冻结估计器参数与所有 BatchNorm/EMA 缓存**（`--lr_est 0 --freeze_est_epochs 20 --bn_recalib_batches 0`，同步修复 `crvio/vio.py` 与 `train_crvio.py` 冻结期间跳过 `PCM_net` 缓存更新并置 `inertial_encoder`/`rnn_drop_out` 为 `.eval()`），仅重新初始化并训练 353 个参数的 `RiskBucketPolicy` 20 轮，以剥离主干漂移、精确检验新策略在同主干上的上限。
+- **数据隔离核查（零测试集泄露）**：与一/二阶段完全一致，训练仅使用 6 条训练集（`m2_bridge2`、`m2_street1`、`m2_switch`、`m3_dynamic01`、`m3_shaturn01`、`m3_wheelfloat01`），验证与 `match25` 阈值标定仅使用 `m2_tree`，4 条测试序列（`m2_building2`、`m2_street2`、`m3_varyingillu01`、`m3_occlusion01`）从未参与任何梯度更新或阈值标定。
+- **核心参数**：`--preset PCM5 --stage 2 --s0_use_xi false --fuse_frozen_weight 1.0 --policy_signal full --epochs_stage2 20 --eta 0.1 --lr_policy 1e-4 --lr_est 0 --freeze_est_epochs 20 --bn_recalib_batches 0 --target_usage 0.25 --stage2_freeze_visual true --batch_size 32 --amp bf16 --seed 0`（温度退火 `5.0 → 0.748`，与 40 轮 `eta=0.05` 曲线一致）。
+- **运行记录与学得策略参数**：物理 GPU 2（L40S），北京时间 2026-11-26 22:42 开跑，2026-11-27 00:24 完成 20 轮训练，00:53 完成 5 项评测与间隔统计（`status.txt` 标记 `exit=0 phase=complete`）。第 19 轮 `m2_tree` 验证：`t_rel=11.40%`、`r_rel=22.61°/100m`、`t_rmse=0.0081 m`、`r_rmse=0.0906°`、`usage=34.71%`。学得 `RiskBucketPolicy`：`alpha=3.940`、`theta=0.967`，首层权重输入能量占比为 **`s0 (6 维) 62.4%`、`motion (2 维) 26.8%`、`p_still (1 维) 10.8%`**。
+- **服务器产物与归档证据**：
+  - 服务器路径：`/home/ubuntu/VIO/Innovation/PCM3/results/pcm5_pathA_frozen_gpu2_s0/`（含 `checkpoints/stage2_last.pth`、`summary_pathA.json`、`call_gaps.json`、`launch.sh`、`train.log`、`pipeline.log`、`status.txt`）
+  - 仓库归档：[汇总 summary_pathA.json](Innovation/PCM3/benchmarks/evidence/pcm5_pathA_frozen_gpu2_s0/summary_pathA.json)、[间隔诊断 call_gaps.json](Innovation/PCM3/benchmarks/evidence/pcm5_pathA_frozen_gpu2_s0/call_gaps.json)、[启动脚本 launch.sh](Innovation/PCM3/benchmarks/evidence/pcm5_pathA_frozen_gpu2_s0/launch.sh)
+
+### 9.2 同主干正面对照评测（共享同一份 `PCM4_S2` 估计器）
+
+先验一致性验证：本次权重上的 `interval4` 测得 `Primary 6.57% / 16.09°/100m`（`t_rmse=0.006979 m`、`m3_occlusion01=13.92% / 22.63°/100m`），与第 7.2 节 `PCM4_S2` 逐位一致，确认估计器主干零漂移。
+
+| 模式（全部共用 `PCM4_S2` 同一估计器） | 决策运行数 | Usage (%) | Primary `t_rel` (%) | Primary `r_rel` (°/100m) | Primary `t_rmse` (m) | Primary `r_rmse` (°) | 4 序列总 `t_rel` (%) | `m3_occlusion01` `t_rel` / `r_rel` (usage) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `PCM4_S2` `full`（参照） | 1 | 100.00 | **6.38** | 19.13 | 0.007102 | 0.091902 | 10.76 | 23.89 / 19.27 (100.0%) |
+| `PCM4_S2` `rand25`（参照） | 3 | 25.24±0.56 | 6.76±0.35 | 16.26±0.14 | 0.007007±0.000134 | 0.093584±0.000059 | 8.51 | **13.78±0.15** / 22.52±0.08 (24.8%) |
+| `PCM4_S2` 旧策略 `learned`（参照） | 5 | 35.87±0.31 | 8.02±0.20 | 16.03±0.19 | 0.007211±0.000026 | 0.092752±0.000026 | 11.45 | 21.72±0.06 / 19.74±0.04 (80.1%) |
+| `PCM4_S2` 旧策略 `match25`（参照） | 1 | 31.90 | 9.78 | 16.14 | 0.007520 | 0.092819 | 12.72 | 21.55 / 19.79 (80.1%) |
+| `Path A` `interval4`（一致性核验） | 1 | 25.01 | 6.57 | 16.09 | 0.006979 | 0.093330 | **8.41** | 13.92 / 22.63 (25.0%) |
+| **`Path A` `learned` (`s0` 开启)** | 5 | 32.12±0.29 | **6.48±0.23** | **15.36±0.18** | 0.006876 | 0.093164 | 8.58 | 14.89±0.02 / 22.15±0.12 (35.3%) |
+| **`Path A` `match25` (`s0` 开启)** | 1 | **25.80** | **6.63** | **15.94** | **0.006856** | **0.093067** | 8.71 | 14.93 / 22.13 (32.5%) |
+| `Path A` `zero_learned` (`s0=0`) | 5 | 30.01±0.22 | 6.59±0.23 | 15.58±0.23 | 0.006885 | 0.093256 | 8.61 | 14.69±0.14 / 22.28±0.10 (32.9%) |
+| `Path A` `zero_match25` (`s0=0`) | 1 | 22.10 | 6.76 | 16.63 | 0.007009 | 0.093617 | 8.56 | 13.94 / 22.65 (24.8%) |
+
+> 注：`match25` 在 `m2_tree` 上按 25% 目标校准的阈值分别为 `0.62500`（`s0` 开启，验证实测 `25.04%`）与 `0.75000`（`s0=0`，验证实测 `24.75%`）。
+
+### 9.3 逐序列精度与调用间隔诊断（`call_gaps.json`）
+
+| 测试序列 | `interval4` `t_rel`/`r_rel` (usage) | `learned` (`s0`) `t_rel`/`r_rel` (usage) | `learned` `gap=1` / `max_gap` | `match25` (`s0`) `t_rel`/`r_rel` (usage) | `match25` `gap=1` / `max_gap` | `zero_learned` (`s0=0`) `t_rel`/`r_rel` (usage) | `zero_match25` (`s0=0`) `t_rel`/`r_rel` (usage) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `m2_building2` (主表) | **6.29** / 19.79 (25.02%) | 6.75 / 19.46 (27.53%) | 7.39% / 11 | 6.31 / 19.99 (20.44%) | 0.00% / 12 | 6.74 / 19.68 (25.75%) | 6.57 / 20.60 (17.84%) |
+| `m2_street2` (主表) | 6.61 / 7.31 (25.01%) | **5.95** / 6.72 (34.31%) | 8.55% / 9 | 6.86 / 7.09 (26.06%) | 0.00% / 14 | 6.29 / 6.65 (31.90%) | 6.78 / 7.28 (24.19%) |
+| `m3_varyingillu01` (主表) | 6.82 / 21.16 (25.01%) | 6.74 / 19.90 (34.52%) | 8.61% / 13 | **6.73** / 20.74 (30.91%) | 0.00% / 19 | 6.74 / 20.40 (32.36%) | 6.94 / 21.99 (24.27%) |
+| `m3_occlusion01` (压力) | **13.92** / 22.63 (25.04%) | 14.89 / 22.15 (35.31%) | 9.96% / 7 | 14.93 / 22.13 (32.49%) | 0.00% / 10 | 14.69 / 22.28 (32.93%) | 13.94 / 22.65 (24.80%) |
+
+### 9.4 核心诊断与结论
+
+1. **剥离主干漂移后，新策略相对 PCM4 旧策略实现大幅跃升**：在逐位相同的 `PCM4_S2` 主干上，`learned` 从 `8.02% / 16.03`（35.9% 用量）降至 **`6.48% / 15.36`**（32.1% 用量，超越 `interval4 6.57%` 并逼近全视觉 `full 6.38%`），遮挡从 `21.72%` 骤降至 **`14.89%`**；`match25` 从 `9.78%` 降至 **`6.63% / 15.94`**（25.8% 用量），稳定击败 `rand25 (6.76% / 16.26)`，且 `r_rel`（`15.94` vs `16.09`）与 `t_rmse`（`0.006856` vs `0.006979`）均优于 `interval4`，`t_rel` 仅差 `0.06%`。
+2. **开启 `s0` 在强主干上首次于 `t_rel` 与 `r_rel` 双项优于 `s0=0`**：`learned` `6.48% / 15.36` vs `6.59% / 15.58`，`match25` `6.63% / 15.94` vs `6.76% / 16.63`（同时因旧 `U_pose0` 仍偏高，用量高出约 2~3.7%）。
+3. **时间间隔分布与跨平台预算均衡均保持健康**：`learned` 连点率 `7.39%~9.96%`、`max_gap` 7~13 步；`match25` 全序列 `0.00%` 连点、`max_gap` 10~19 步。
+4. **残留短板与下一步**：20 轮结束时 `lambda_c` 仍在向 25% 回调中（故 `learned` 实测 `32.1%` 偏高）；遮挡序列仍高于 `interval4`（`14.89%` vs `13.92%`），需通过 Phase 2 从头重训完整 PCM5 一阶段（`--fuse_frozen_weight 4.0 --s0_use_xi true`）压低冻结/遮挡门控并进一步提升 `U_pose0` 质量。
 
 

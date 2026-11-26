@@ -1,0 +1,98 @@
+{
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_learned/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 434,
+    "gap1_pct": 7.390300230946882,
+    "max_gap": 11
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_learned/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 621,
+    "gap1_pct": 8.548387096774194,
+    "max_gap": 9
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_learned/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 754,
+    "gap1_pct": 9.9601593625498,
+    "max_gap": 7
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_learned/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 791,
+    "gap1_pct": 8.60759493670886,
+    "max_gap": 13
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_match25/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 322,
+    "gap1_pct": 0.0,
+    "max_gap": 12
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_match25/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 473,
+    "gap1_pct": 0.0,
+    "max_gap": 14
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_match25/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 693,
+    "gap1_pct": 0.0,
+    "max_gap": 10
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_match25/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 713,
+    "gap1_pct": 0.0,
+    "max_gap": 19
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_zero_learned/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 406,
+    "gap1_pct": 8.395061728395062,
+    "max_gap": 12
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_zero_learned/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 584,
+    "gap1_pct": 7.547169811320755,
+    "max_gap": 9
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_zero_learned/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 706,
+    "gap1_pct": 8.794326241134751,
+    "max_gap": 9
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_zero_learned/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 751,
+    "gap1_pct": 7.733333333333333,
+    "max_gap": 14
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_zero_match25/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 281,
+    "gap1_pct": 0.0,
+    "max_gap": 15
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_zero_match25/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 439,
+    "gap1_pct": 0.0,
+    "max_gap": 18
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_zero_match25/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 529,
+    "gap1_pct": 0.0,
+    "max_gap": 8
+  },
+  "results/pcm5_pathA_frozen_gpu2_s0_eval_zero_match25/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 560,
+    "gap1_pct": 0.0,
+    "max_gap": 22
+  }
+}
