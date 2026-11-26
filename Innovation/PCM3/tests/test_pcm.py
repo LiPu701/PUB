@@ -19,7 +19,8 @@ from crvio.evaluation import make_policy_fn  # noqa: E402
 from crvio.geometry import euler_to_matrix, rotation_error, so3_exp, so3_log  # noqa: E402
 from crvio.perturb import PerturbConfig, apply_perturbation  # noqa: E402
 from crvio.pcm import PredictiveCommonMotion  # noqa: E402
-from crvio.vio import LEGACY_SNAPSHOT, PCM12_SNAPSHOT, PCMVIO, VIOState, build_model  # noqa: E402
+from crvio.vio import LEGACY_SNAPSHOT, PCM12_SNAPSHOT, PCMVIO, RiskBucketPolicy, VIOState, build_model  # noqa: E402
+from train_crvio import load_pretrained_model  # noqa: E402
 from utils.utils import eulerAnglesToRotationMatrix, euler_from_matrix  # noqa: E402
 
 DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -29,7 +30,7 @@ BOTH = ['PCM3', 'PCM3_nocomp']
 
 
 def make_opt(preset='PCM3', *extra):
-    base = ['--preset', 'PCM3'] + (['--pcm_complement', 'false'] if preset == 'PCM3_nocomp' else [])
+    base = ['--preset', preset] if preset != 'PCM3_nocomp' else ['--preset', 'PCM3', '--pcm_complement', 'false']
     return apply_preset(build_parser().parse_args(
         base + ['--img_w', str(IMG_W), '--img_h', str(IMG_H), '--b_R', '0.01', '--b_d', '0.5', *extra]))
 
@@ -126,8 +127,8 @@ def test_v3_checkpoint_options_load_and_older_designs_are_refused():
         build_model(load_opt(dict(v2, preset='BM', fusion='direct')))
 
 
-def test_single_preset_keeps_the_recipe_and_drops_the_v2_options():
-    assert sorted(PRESETS) == ['PCM3', 'PCM4'] and build_parser().get_default('preset') == 'PCM3'
+def test_presets_keep_the_recipe_and_drop_the_v2_options():
+    assert sorted(PRESETS) == ['PCM3', 'PCM4', 'PCM5'] and build_parser().get_default('preset') == 'PCM3'
     a = vars(apply_preset(build_parser().parse_args([])))
     assert a['preset'] == 'PCM3' and a['pcm_version'] == 3 and a['lambda_fuse'] == 0.05 and a['pcm_complement']
     assert a['pcm_gate'] and a['pcm_tau_max'] == 9.0
@@ -135,6 +136,9 @@ def test_single_preset_keeps_the_recipe_and_drops_the_v2_options():
     assert a['optimizer'] == 'adamw' and a['ema_decay'] > 0 and a['stage2_freeze_visual'] and a['target_usage'] > 0
     assert a['perturb'] == 'mixed' and 'blank' in a['visual_types'] and a['still_aug'] > 0
     assert a['policy_signal'] == 'full'
+    for opt in (make_opt('PCM3'), make_opt('PCM4')):
+        assert opt.policy_type == 'mlp' and not opt.policy_rel_drift
+        assert not opt.s0_use_xi and opt.fuse_frozen_weight == 1.0
     for gone in (('--use_prior', 'true'), ('--pcm_phi_var', 'true'), ('--pcm_detach_gain', 'false'),
                  ('--lambda_pi', '0.01'), ('--preset', 'PCMC')):
         with pytest.raises(SystemExit):             # options of the older designs are gone
@@ -1068,26 +1072,42 @@ def test_pcm4_clean_ema_ignores_blank_frames():
     assert float(model.PCM_net.zv_var_n) == n_var_before and float(model.PCM_net.eps_mean_n) == n_eps_before
 
 
+def moving_frozen_fuse_loss(model):
+    """Isolate gate_c's gradient to one moving-frozen interval to compare bucket weights."""
+    net, opt = model.PCM_net, model.opt
+    steps = 10
+    imgs, imus, mask, gt, q = make_batch(b=1, t=steps)
+    with torch.no_grad():
+        net.H_trans.weight.zero_()
+        net.H_trans.weight[0, 0] = 1.0
+        net.H_trans.bias.zero_()
+        out = model.forward_train(imgs, imus, mask, stage=1, schedule=torch.ones_like(q))
+    z_hat = out['z_hat'].new_zeros(steps, net.z_dim)
+    z_v = torch.zeros_like(z_hat)
+    z_v[1, net.H_rot.in_features] = 3.0
+    x = z_hat.new_zeros(steps, opt.x_dim)
+    lv = x.new_zeros(steps, 2)
+    _, info = net.fuse(x, z_hat, lv, z_v, lv, x)
+    out['ro_mu'] = tuple(value.unsqueeze(0) for value in net.readout(info['mu_loss'], detach_params=True))
+    gt.zero_()
+    gt[0, 1, 3] = -opt.b_d  # moving opposite to the visual readout, so gate closing lowers the loss
+    frozen = torch.zeros_like(q)
+    frozen[0, 1] = 1.0
+
+    def fuse_loss():
+        return L.stage1_loss(out, gt, q, opt, blank=frozen, frozen=frozen)['fuse']
+
+    return fuse_loss
+
+
 def test_pcm4_balanced_fuse_boosts_rare_frozen_gradient():
-    model_v3 = make_model('PCM3').train()
-    model_v4, opt_v4 = _make_v4()
-    model_v4.train()
-    imgs, imus, mask, gt, q = make_batch(b=8, t=T)
-    gt = gt * 200.0  # clearly moving so frozen frames trigger moving-frozen mask
-    blank = torch.zeros(8, T, device=DEVICE)
-    frozen = torch.zeros(8, T, device=DEVICE)
-    blank[0, 1:3] = 1.0
-    frozen[0, 1:3] = 1.0
-    sched = torch.ones(8, T, device=DEVICE)
-    out3 = model_v3.forward_train(imgs, imus, mask, stage=1, schedule=sched)
-    out4 = model_v4.forward_train(imgs, imus, mask, stage=1, schedule=sched, q_v=q, q_i=q, blank=blank)
-    t3 = L.stage1_loss(out3, gt, q, model_v3.opt, blank=blank, frozen=frozen)
-    t4 = L.stage1_loss(out4, gt, q, opt_v4, blank=blank, frozen=frozen, q_i=q)
-    t3['fuse'].backward()
-    t4['fuse'].backward()
-    g3_tr = float(model_v3.PCM_net.gate_c.grad[1].abs())
-    g4_tr = float(model_v4.PCM_net.gate_c.grad[1].abs())
-    assert g4_tr > 2.0 * g3_tr
+    model = make_model('PCM4').eval()
+    fuse_loss = moving_frozen_fuse_loss(model)
+    gate_c = model.PCM_net.gate_c
+    balanced = torch.autograd.grad(fuse_loss(), gate_c, retain_graph=True)[0][1]
+    model.opt.fuse_balanced = False
+    unbalanced = torch.autograd.grad(fuse_loss(), gate_c)[0][1]
+    assert unbalanced < 0 and balanced < 2.0 * unbalanced
 
 
 def test_pcm4_xpred_max_steps_masks_long_skips():
@@ -1101,3 +1121,117 @@ def test_pcm4_xpred_max_steps_masks_long_skips():
     opt.xpred_max_steps = 0.5
     terms = L.stage1_loss(out, gt, q, opt, q_i=q)
     assert float(terms['xpred']) == 0.0
+
+
+# ------------------------------------------------------------------ PCM v5 improvements
+def test_pcm5_risk_bucket_resets_on_call_and_grows_monotonically_on_skip():
+    model = make_model('PCM5', '--policy_input_mode', 's0_only').eval()
+    assert model.opt.pcm_version == 5 and model.opt.policy_rel_drift
+    assert isinstance(model.Policy_net, RiskBucketPolicy) and model.Policy_net.net[0].normalized_shape == (7,)
+    with torch.no_grad():
+        model.Policy_net.net[-1].weight.zero_()
+        model.Policy_net.net[-1].bias.fill_(-1000.0)  # isolate the risk floor
+    imgs, imus, mask, _, _ = make_batch(b=1, t=1)
+    window = model.imu_windows(imus, mask, 1)[:, 0]
+    initial = VIOState(*model.init_state(1, DEVICE)[:3])
+    _, state, info = model.inference_step(imgs[:, 0], imgs[:, 1], window, initial,
+                                         force_visual=torch.ones(1, 1, device=DEVICE))
+    assert info['a'].item() == 1.0 and state.risk.item() == 0.0
+
+    for gap in range(1, 42):
+        prior = state
+        _, state, info = model.inference_step(imgs[:, 0], imgs[:, 1], window, state,
+                                             rule={'kind': 'threshold', 'value': 0.5})
+        if info['a'].item() == 1.0:
+            assert gap in (40, 41) and state.risk.item() == 0.0
+            break
+        assert state.risk.item() > prior.risk.item()
+        assert state.risk.item() == pytest.approx(gap * model.opt.risk_r_min)
+    else:
+        pytest.fail('the risk floor did not trigger the threshold policy')
+
+
+def test_pcm5_risk_bucket_is_causal_and_ignores_htop():
+    model = make_model('PCM5').eval()
+    assert model.Policy_net.net[0].normalized_shape == (9,)
+    assert model.U_pose0[0].normalized_shape == (model.opt.rnn_hidden_size + model.opt.x_dim,)
+    imgs, imus, mask, _, _ = make_batch(t=1)
+    window = model.imu_windows(imus, mask, 1)[:, 0]
+    state = model.init_state(B, DEVICE)
+    rule = {'kind': 'threshold', 'value': 0.5}
+    inputs = []
+    with torch.no_grad(), model.Policy_net.net[0].register_forward_pre_hook(
+            lambda module, args: inputs.append(args[0].clone())):
+        _, _, a = model.inference_step(imgs[:, 0], imgs[:, 1], window, state, rule=rule)
+        _, _, b = model.inference_step(imgs[:, 0], torch.randn_like(imgs[:, 1]), window, state, rule=rule)
+        for key in ('a', 'p', 's0'):
+            assert torch.equal(a[key], b[key])
+
+        # Hold the causal readouts fixed while changing the previous LSTM state. Only the readouts reach the policy.
+        fi = model.encode_imu(window.unsqueeze(1))[:, 0]
+        ib = model._inertial_branch(fi, state.h[-1], state.tau + model.opt.dt)
+        _, inertial = model._fuse(ib)
+        logits, _ = model._risk_step(ib, a['s0'], inertial['p_still'], state.risk)
+        altered = dict(ib, h_proj=torch.randn_like(ib['h_proj']))
+        other, _ = model._risk_step(altered, a['s0'], inertial['p_still'], state.risk)
+        assert torch.equal(logits, other)
+        motion = [v.norm(dim=-1, keepdim=True) for v in model.PCM_net.readout(ib['z_hat'])[:2]]
+        assert torch.equal(inputs[-1], torch.cat([a['s0'], *motion, inertial['p_still']], dim=-1))
+        model.opt.policy_signal = 'zero'
+        model._risk_step(ib, a['s0'] + 7, inertial['p_still'], state.risk)
+        assert torch.count_nonzero(inputs[-1][..., :6]) == 0
+        assert torch.equal(inputs[-1][..., 6:], inputs[-2][..., 6:])
+
+
+def test_pcm5_window_drift_loss_trains_policy_only_and_handles_zero_dist():
+    model = make_model('PCM5')
+    imgs, imus, mask, gt, q = make_batch()
+    gt.zero_()
+    logits = []
+    with model.Policy_net.register_forward_hook(lambda module, args, out: logits.append(out[0])):
+        out = model.forward_train(imgs, imus, mask, stage=2)
+    assert torch.equal(out['a'][:, 0], torch.ones_like(out['a'][:, 0]))
+    # Future probabilities retain the gradient of earlier straight-through bucket resets.
+    temporal_grad, = torch.autograd.grad(out['p'][:, -1].sum(), logits[0], retain_graph=True)
+    assert torch.isfinite(temporal_grad).all() and temporal_grad.abs().sum() > 0
+
+    terms = L.stage2_loss(out, gt, q, model.opt)
+    assert all(torch.isfinite(terms[key]) for key in ('pose', 'select', 'win_drift', 'cost', 'total'))
+    k = model.opt.t0_from_step
+    expected_pose = L.pose_loss_per_step(out['pose1'], gt).mean() + model.opt.lambda_0 * L.pose_loss_per_step(
+        out['pose0'][:, k:], gt[:, k:]).mean()
+    assert torch.equal(terms['pose'], expected_pose)
+    terms['win_drift'].backward()
+    assert grad_norm(model.Policy_net.parameters()) > 0.0
+    for name, param in model.named_parameters():
+        if name.startswith('Policy_net.'):
+            assert param.grad is not None and torch.isfinite(param.grad).all()
+        else:
+            assert param.grad is None
+
+
+def test_pcm5_pretrain_from_pcm4_stage1_reinitializes_policy_cleanly(tmp_path):
+    source = make_model('PCM4')
+    path = tmp_path / 'stage1_last.pth'
+    torch.save({'model': source.state_dict(), 'opt': vars(source.opt), 'stage': 1}, path)
+    del source
+    checkpoint = torch.load(path, map_location=DEVICE, weights_only=True)
+    target = make_model('PCM5', '--stage', '2', '--s0_use_xi', 'false')
+    initial_policy = {key: value.clone() for key, value in target.Policy_net.state_dict().items()}
+    assert load_pretrained_model(target, checkpoint['model']) == ['Policy_net']
+    for key, value in target.state_dict().items():
+        expected = (initial_policy[key.removeprefix('Policy_net.')] if key.startswith('Policy_net.')
+                    else checkpoint['model'][key])
+        assert torch.equal(value, expected), key
+
+
+def test_pcm5_fuse_frozen_weight_amplifies_gate_closing_grad():
+    model = make_model('PCM5').eval()
+    net, opt = model.PCM_net, model.opt
+    assert opt.fuse_frozen_weight == 4.0
+    fuse_loss = moving_frozen_fuse_loss(model)
+    grad4, = torch.autograd.grad(fuse_loss(), net.gate_c, retain_graph=True)
+    opt.fuse_frozen_weight = 1.0
+    grad1, = torch.autograd.grad(fuse_loss(), net.gate_c)
+    assert grad4[1] < grad1[1] < 0
+    assert float(grad4[1] / grad1[1]) == pytest.approx(1.6)  # 4/5 vs 1/2 with two non-empty buckets

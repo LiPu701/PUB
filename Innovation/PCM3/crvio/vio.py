@@ -27,13 +27,20 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from model import Encoder, initialization
-from .pcm import PredictiveCommonMotion, _branch, bounded_logvar, parse_blocks
+from .pcm import PredictiveCommonMotion, _branch, _inv_softplus, bounded_logvar, parse_blocks
 
 
 class VIOState(NamedTuple):
     h: torch.Tensor     # (layers, B, H)
     c: torch.Tensor     # (layers, B, H)
     tau: torch.Tensor   # (B, 1) seconds since the last visual call
+
+
+class RiskBucketState(NamedTuple):
+    h: torch.Tensor
+    c: torch.Tensor
+    tau: torch.Tensor
+    risk: torch.Tensor  # (B, 1) accumulated risk after the last decision
 
 
 def select_state(a, cand0, cand1):
@@ -62,6 +69,31 @@ class CallPolicy(nn.Module):
         return self.net(torch.cat([z_hat, h_top, signal, tau_feat], -1))
 
 
+class RiskBucketPolicy(nn.Module):
+    """Accumulate positive risk until the visual-call policy resets the bucket."""
+
+    def __init__(self, input_mode, r_min, alpha_init):
+        super().__init__()
+        self.use_motion = input_mode == 's0_motion'
+        self.r_min = r_min
+        if not math.isfinite(r_min) or r_min <= 0:
+            raise ValueError('--risk_r_min must be finite and positive')
+        if not math.isfinite(alpha_init) or alpha_init <= 0:
+            raise ValueError('--risk_alpha_init must be finite and positive')
+        in_dim = 9 if self.use_motion else 7
+        self.net = nn.Sequential(nn.LayerNorm(in_dim), nn.Linear(in_dim, 32), nn.LeakyReLU(0.1), nn.Linear(32, 1))
+        nn.init.normal_(self.net[-1].weight, std=0.01)
+        nn.init.constant_(self.net[-1].bias, _inv_softplus(max(0.25 - r_min, 1e-6)))
+        self.alpha_raw = nn.Parameter(torch.tensor(_inv_softplus(alpha_init) if alpha_init < 20 else alpha_init))
+        self.theta_raw = nn.Parameter(torch.tensor(_inv_softplus(1.0)))
+
+    def forward(self, features, p_still, risk):
+        delta = (1.0 - p_still.detach()) * F.softplus(self.net(features.detach())) + self.r_min
+        risk_now = risk + delta
+        call_logit = F.softplus(self.alpha_raw) * (risk_now - F.softplus(self.theta_raw))
+        return torch.cat([call_logit, torch.zeros_like(call_logit)], dim=-1), risk_now
+
+
 class PCMVIO(nn.Module):
     pcm = True      # tools/pcm_diag.py switches its PCM metrics on this
 
@@ -84,12 +116,15 @@ class PCMVIO(nn.Module):
                            dropout=opt.rnn_dropout_between, batch_first=True)
         self.rnn_drop_out = nn.Dropout(opt.rnn_dropout_out)
         self.regressor = nn.Sequential(nn.Linear(H, 128), nn.LeakyReLU(0.1, inplace=True), nn.Linear(128, 6))
-        self.Policy_net = CallPolicy(self.PCM_net.z_dim + H + 6 + 1) if opt.use_policy else None
+        risk_policy = opt.use_policy and getattr(opt, 'policy_type', 'mlp') == 'risk_bucket'
+        self.Policy_net = CallPolicy(self.PCM_net.z_dim + H + 6 + 1) if opt.use_policy and not risk_policy else None
         # Rotation shortcut from the integrated gyro of each interval; zero here, least squares in train_crvio.py.
         self.gyro_W = nn.Linear(3, 3, bias=False) if getattr(opt, 'gyro_shortcut', False) else None
         # PCM v4: 6-DoF log-variance head bound directly to the actual no-visual candidate (pose0 / h0).
+        self.s0_use_xi = getattr(opt, 's0_use_xi', False)
+        s0_dim = H + x_dim if self.s0_use_xi else H
         self.U_pose0 = nn.Sequential(
-            nn.LayerNorm(H), nn.Linear(H, 128), nn.LeakyReLU(0.1, inplace=True), nn.Linear(128, 6)
+            nn.LayerNorm(s0_dim), nn.Linear(s0_dim, 128), nn.LeakyReLU(0.1, inplace=True), nn.Linear(128, 6)
         ) if getattr(opt, 'pose0_uncertainty', False) else None
 
         initialization(self)
@@ -99,6 +134,8 @@ class PCMVIO(nn.Module):
             nn.init.zeros_(self.U_pose0[-1].weight)
             nn.init.constant_(self.U_pose0[-1].bias, math.log(8.0 / 6.0))   # bounded_logvar(-8, 6) = 0
         self.PCM_net.reset_heads()
+        if risk_policy:
+            self.Policy_net = RiskBucketPolicy(opt.policy_input_mode, opt.risk_r_min, opt.risk_alpha_init)
 
     # ------------------------------------------------------------------ encoders
     def encode_visual_pair(self, pair):
@@ -163,18 +200,32 @@ class PCMVIO(nn.Module):
             pose = pose + F.pad(self.gyro_W(gyro), (0, 3))
         return pose, h1, c1
 
-    def _pose0_logvar(self, h0_top):
-        """6-DoF log-variance bound directly to the actual no-visual LSTM output state h0 (detached)."""
-        return bounded_logvar(self.U_pose0(h0_top.detach()), lo=-8.0, hi=6.0)
+    def _pose0_logvar(self, h0_top, x_i):
+        """6-DoF log-variance from the detached no-visual state and optional current IMU projection."""
+        features = h0_top.detach()
+        if self.s0_use_xi:
+            features = torch.cat([features, x_i.detach()], dim=-1)
+        return bounded_logvar(self.U_pose0(features), lo=-8.0, hi=6.0)
+
+    def _policy_signal(self, ib, s0):
+        signal = s0.detach() if s0 is not None else F.pad(ib['lv_p'], (0, 4)).detach()
+        return torch.zeros_like(signal) if self.opt.policy_signal == 'zero' else signal
 
     def _policy_logits(self, ib, h_top, elapsed, s0=None):
-        signal = s0.detach() if s0 is not None else F.pad(ib['lv_p'], (0, 4)).detach()
+        signal = self._policy_signal(ib, s0)
         z_hat = ib['z_hat']
-        if self.opt.policy_signal == 'zero':
-            signal = torch.zeros_like(signal)
         if self.opt.policy_detach_features:
             z_hat, h_top = z_hat.detach(), h_top.detach()
         return self.Policy_net(z_hat, h_top, signal, self._tau_feature(elapsed.clamp(max=self._tau_cap())))
+
+    def _risk_step(self, ib, s0, p_still, risk):
+        with torch.no_grad():
+            signal = self._policy_signal(ib, s0)
+            if self.Policy_net.use_motion:
+                rot, trans, _ = self.PCM_net.readout(ib['z_hat'])
+                signal = torch.cat([signal, rot.norm(dim=-1, keepdim=True), trans.norm(dim=-1, keepdim=True)], -1)
+            features = torch.cat([signal, p_still], dim=-1)
+        return self.Policy_net(features, p_still, risk)
 
     def _max_skip_reached(self, elapsed):
         """max_skip intervals since the last call (half an interval of slack against float accumulation in tau)."""
@@ -183,7 +234,10 @@ class PCMVIO(nn.Module):
     def init_state(self, B, device):
         H = self.opt.rnn_hidden_size
         zeros = torch.zeros(2, B, H, device=device)
-        return VIOState(zeros, zeros.clone(), torch.zeros(B, 1, device=device))
+        tau = zeros.new_zeros(B, 1)
+        if isinstance(self.Policy_net, RiskBucketPolicy):
+            return RiskBucketState(zeros, zeros.clone(), tau, torch.zeros_like(tau))
+        return VIOState(zeros, zeros.clone(), tau)
 
     # ------------------------------------------------------------------ training path
     def forward_train(self, imgs, imus, imu_mask, stage, temp=1.0, schedule=None, q_v=None, q_i=None, blank=None):
@@ -201,7 +255,9 @@ class PCMVIO(nn.Module):
         fi = self.encode_imu(windows)
         gyro = self.gyro_rotvec(windows)
 
-        h, c, tau = self.init_state(B, imgs.device)
+        state = self.init_state(B, imgs.device)
+        h, c, tau = state[:3]
+        risk = getattr(state, 'risk', None)
         need_no_visual = stage == 2 or schedule is not None
         rec = {k: [] for k in ('pose0', 'pose1', 's0', 'a', 'p', 'tau', 'z_hat', 'lv_p', 'k', 'pi', 'nis', 'mu_loss',
                                'p_still')}
@@ -218,11 +274,16 @@ class PCMVIO(nn.Module):
                 f0, info0 = self._fuse(ib)
                 pose0, h0, c0 = self._decode(f0, h, c, g_t, info0['p_still'])
                 if self.U_pose0 is not None:
-                    s0 = self._pose0_logvar(h0[-1])
+                    s0 = self._pose0_logvar(h0[-1], ib['x'])
             forced = t == 0
             if stage == 2 and not forced:
-                logits = self._policy_logits(ib, h_top, elapsed, s0=s0)
+                if risk is None:
+                    logits = self._policy_logits(ib, h_top, elapsed, s0=s0)
+                else:
+                    logits, risk_now = self._risk_step(ib, s0, info0['p_still'], risk)
                 a = F.gumbel_softmax(logits, tau=temp, hard=True, dim=-1)[:, :1]
+                if risk is not None:
+                    risk = (1.0 - a) * risk_now
                 rec['p'].append(F.softmax(logits, -1)[:, :1])
             else:
                 a = imgs.new_ones(B, 1) if schedule is None or forced else schedule[:, t:t + 1]
@@ -274,7 +335,7 @@ class PCMVIO(nn.Module):
         image_*: (B, C, H, W); imu_window: (B, 11, 7); `state` is never modified in place."""
         rule = rule or {'kind': 'sample'}
         B = imu_window.shape[0]
-        h, c, tau = state
+        h, c, tau = state[:3]
         h_top = h[-1]
         fi = self.encode_imu(imu_window.unsqueeze(1))[:, 0]
         gyro = self.gyro_rotvec(imu_window)
@@ -288,14 +349,23 @@ class PCMVIO(nn.Module):
             f0, info0 = self._fuse(ib)
             pose0, h0, c0 = self._decode(f0, h, c, gyro, info0['p_still'])
             if self.U_pose0 is not None:
-                s0 = self._pose0_logvar(h0[-1])
+                s0 = self._pose0_logvar(h0[-1], ib['x'])
+
+        risk_now = None
+        if isinstance(self.Policy_net, RiskBucketPolicy):
+            risk = getattr(state, 'risk', None)
+            if risk is None:
+                risk = torch.zeros_like(tau)
+            logits, risk_now = self._risk_step(ib, s0, info0['p_still'], risk)
 
         if force_visual is not None:
             a, p = force_visual, None
         elif policy_fn is not None:
             a, p = policy_fn(s0, elapsed)
         elif self.Policy_net is not None:
-            p = F.softmax(self._policy_logits(ib, h_top, elapsed, s0=s0), -1)[:, :1]
+            if risk_now is None:
+                logits = self._policy_logits(ib, h_top, elapsed, s0=s0)
+            p = F.softmax(logits, -1)[:, :1]
             a = self._decide(p, rule)
         else:
             a, p = imu_window.new_ones(B, 1), None
@@ -319,12 +389,16 @@ class PCMVIO(nn.Module):
                 pose, h_new, c_new = pose0.clone(), h0.clone(), c0.clone()
                 pose[idx], h_new[:, idx], c_new[:, idx] = pose1, h1, c1
 
-        new_state = VIOState(h_new, c_new, (1.0 - a) * elapsed)
+        keep = 1.0 - a
+        if risk_now is None:
+            new_state = VIOState(h_new, c_new, keep * elapsed)
+        else:
+            new_state = RiskBucketState(h_new, c_new, keep * elapsed, keep * risk_now)
         info = {'a': a, 'p': p, 'pose0': pose0, 's0': s0, 'elapsed': elapsed, 'pcm': diag}
         return pose, new_state, info
 
     @torch.no_grad()
-    def forward_infer(self, imgs, imus, imu_mask=None, state: Optional[VIOState] = None, is_first=True,
+    def forward_infer(self, imgs, imus, imu_mask=None, state: Optional[VIOState | RiskBucketState] = None, is_first=True,
                       rule=None, policy_fn=None, schedule=None):
         """Chunked inference over (B, T+1, ...) inputs, carrying state between chunks."""
         B, n_frames = imgs.shape[:2]
@@ -362,15 +436,15 @@ PCM12_SNAPSHOT = '/root/VIO/snapshot_pcm12_20261111'     # PCM v1 / v2: presets 
 
 
 def build_model(opt):
-    """PCMVIO for PCM v3 / v4 options (opt.fusion == 'pcm', opt.pcm_version in (3, 4)); older checkpoints are refused."""
+    """Build PCMVIO from PCM v3, v4 or v5 options."""
     fusion = getattr(opt, 'fusion', None)
     if fusion != 'pcm':
         raise ValueError(f"preset {getattr(opt, 'preset', '?')} (fusion={fusion}) is an older design that this code no "
                          f"longer serves; evaluate its checkpoints with the frozen snapshot: cd {LEGACY_SNAPSHOT} && "
                          f"python test_crvio.py --ckpt <checkpoint> ...")
     version = getattr(opt, 'pcm_version', None)
-    if version not in (3, 4):
+    if version not in (3, 4, 5):
         raise ValueError(f"preset {getattr(opt, 'preset', '?')} is PCM v1 / v2 (pcm_version={version}); this code builds "
-                         f"PCM v3/v4 only. Evaluate old PCM / PCMC checkpoints with the snapshot: cd {PCM12_SNAPSHOT} && "
+                         f"PCM v3/v4/v5 only. Evaluate old PCM / PCMC checkpoints with the snapshot: cd {PCM12_SNAPSHOT} && "
                          f"python test_crvio.py --ckpt <checkpoint> ...")
     return PCMVIO(opt)

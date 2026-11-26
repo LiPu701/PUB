@@ -68,15 +68,18 @@ def nan_mean(v, m):
     return torch.where(n > 0, (v * m).sum() / n.clamp(min=1.0), torch.full_like(n, float('nan')))
 
 
-def _balanced_bucket_mean(values, masks):
-    """Equal-weight mean across whichever disjoint/grouped masks are non-empty in the batch (no host sync)."""
+def _balanced_bucket_mean(values, masks, weights=None):
+    """Average the means of the non-empty buckets, with optional relative weights (no host sync)."""
     means, used = [], []
     for m in masks:
         n = m.sum()
         means.append((values * m).sum() / n.clamp(min=1.0))
         used.append((n > 0).to(values.dtype))
     means, used = torch.stack(means), torch.stack(used)
-    return (means * used).sum() / used.sum().clamp(min=1.0)
+    if weights is not None:
+        used = used * used.new_tensor(weights)
+    total_weight = used.sum()
+    return (means * used).sum() / torch.where(total_weight > 0, total_weight, 1.0)
 
 
 def pcm_terms(out, gt, q_v, blank, opt, frozen=None, pose_ref=None, q_i=None):
@@ -133,8 +136,10 @@ def pcm_terms(out, gt, q_v, blank, opt, frozen=None, pose_ref=None, q_i=None):
         e_rot = ((rm - y_rot) ** 2).mean(-1)
         e_trans = ((tm - y_trans) ** 2).mean(-1)
         m_other = (1.0 - frozen) * (1.0 - textureless)
-        fuse_rot = _balanced_bucket_mean(e_rot, (m_other, textureless, shut[..., 0]))
-        fuse_trans = _balanced_bucket_mean(e_trans, (m_other, textureless, shut[..., 1]))
+        frozen_weight = getattr(opt, 'fuse_frozen_weight', 1.0)
+        weights = None if frozen_weight == 1.0 else (1.0, 1.0, frozen_weight)
+        fuse_rot = _balanced_bucket_mean(e_rot, (m_other, textureless, shut[..., 0]), weights)
+        fuse_trans = _balanced_bucket_mean(e_trans, (m_other, textureless, shut[..., 1]), weights)
         fuse = 0.5 * (wr + wt) * (fuse_rot + fuse_trans)
     else:
         fuse = weighted_mean(pose_units(rm, tm), torch.ones_like(q_v))

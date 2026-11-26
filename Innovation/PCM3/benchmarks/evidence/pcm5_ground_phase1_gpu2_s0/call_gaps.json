@@ -1,0 +1,98 @@
+{
+  "results/pcm5_ground_phase1_gpu2_s0_benchmark_learned/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 341,
+    "gap1_pct": 5.588235294117648,
+    "max_gap": 15
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_benchmark_learned/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 482,
+    "gap1_pct": 8.108108108108109,
+    "max_gap": 9
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_benchmark_learned/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 724,
+    "gap1_pct": 9.405255878284924,
+    "max_gap": 7
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_benchmark_learned/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 740,
+    "gap1_pct": 8.389715832205685,
+    "max_gap": 14
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_benchmark_match25/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 323,
+    "gap1_pct": 0.0,
+    "max_gap": 11
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_benchmark_match25/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 444,
+    "gap1_pct": 0.0,
+    "max_gap": 13
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_benchmark_match25/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 753,
+    "gap1_pct": 0.0,
+    "max_gap": 8
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_benchmark_match25/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 763,
+    "gap1_pct": 0.0,
+    "max_gap": 15
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_zero_benchmark_learned/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 332,
+    "gap1_pct": 5.13595166163142,
+    "max_gap": 12
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_zero_benchmark_learned/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 478,
+    "gap1_pct": 8.176100628930817,
+    "max_gap": 9
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_zero_benchmark_learned/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 545,
+    "gap1_pct": 6.4338235294117645,
+    "max_gap": 8
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_zero_benchmark_learned/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 583,
+    "gap1_pct": 5.841924398625429,
+    "max_gap": 14
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_zero_benchmark_match25/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 319,
+    "gap1_pct": 0.0,
+    "max_gap": 9
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_zero_benchmark_match25/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 449,
+    "gap1_pct": 0.0,
+    "max_gap": 11
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_zero_benchmark_match25/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 534,
+    "gap1_pct": 0.0,
+    "max_gap": 6
+  },
+  "results/pcm5_ground_phase1_gpu2_s0_zero_benchmark_match25/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 568,
+    "gap1_pct": 0.0,
+    "max_gap": 14
+  }
+}

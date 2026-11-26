@@ -1,7 +1,7 @@
 """Test protocol. Every threshold and rule is fixed from validation data before test runs.
 
   python test_crvio.py --ckpt results/<run>/checkpoints/stage2_last.pth --data_dir ./data
-PCM v3 checkpoints only; PCM / PCMC (v1 / v2) checkpoints: /root/VIO/snapshot_pcm12_20261111 (see crvio.vio.build_model).
+Supports PCM v3/v4/v5 checkpoints. For v1/v2, see crvio.vio.build_model.
   python test_crvio.py --ckpt ... --decision threshold --match_usage 20
   python test_crvio.py --ckpt ... --policy interval --policy_value 5
   python test_crvio.py --ckpt ... --test_perturb mixed --perturb_scale 2
@@ -30,6 +30,8 @@ def parse():
     p.add_argument('--gpu', type=int, default=0)
     p.add_argument('--experiment_name', default=None)
     p.add_argument('--policy', default='learned', choices=['learned', 'all', 'random', 'interval'])
+    p.add_argument('--policy_signal', choices=['full', 'zero'], default=None,
+                   help='override the checkpoint policy input for an uncertainty ablation')
     p.add_argument('--policy_value', type=float, default=None,
                    help='random: p; interval: period')
     p.add_argument('--decision', default='sample', choices=['sample', 'threshold'], help='learned policy rule')
@@ -67,6 +69,8 @@ def main():
     ckpt = torch.load(args.ckpt, map_location='cpu', weights_only=False)
     opt = load_opt(ckpt['opt'])
     opt.data_dir = args.data_dir or opt.data_dir
+    if args.policy_signal is not None:
+        opt.policy_signal = args.policy_signal
     if args.max_skip is not None:
         opt.max_skip = args.max_skip
     test_seq = args.test_seq or opt.test_seq

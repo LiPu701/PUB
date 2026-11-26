@@ -31,6 +31,8 @@ def test_protocol_rejects_training_on_validation_and_untrained_policy():
     spec = PROTOCOL['datasets']['ground']
     ck = checkpoint()
     validate_checkpoint(ck, spec, False, PROTOCOL)
+    validate_checkpoint(dict(ck, stage=2, opt={**ck['opt'], 'pcm_version': 5, 'use_policy': True}),
+                        spec, True, PROTOCOL)
     with pytest.raises(ValueError, match='stage-2'):
         validate_checkpoint(ck, spec, True, PROTOCOL)
     bad = copy.deepcopy(ck)
@@ -54,6 +56,9 @@ def test_suite_fixes_seeds_rates_and_disables_recalibration():
         assert cmd[cmd.index('--max_skip') + 1] == '0'
     assert by_name['rand25'][by_name['rand25'].index('--num_runs') + 1] == '3'
     assert by_name['learned'][by_name['learned'].index('--num_runs') + 1] == '5'
+    args.policy_signal = 'zero'
+    for case, _, cmd in commands(args, PROTOCOL):
+        assert ('--policy_signal' in cmd) == (case in ('learned', 'match25'))
 
 
 def test_data_identity_detects_changed_labels_and_frame_inventory(tmp_path):

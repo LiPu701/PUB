@@ -1,10 +1,10 @@
-"""CLI options of PCM v3 training (B0 stays in the root train.py).
+"""CLI options for PCM training (B0 stays in the root train.py).
 
 PCM v3 (2026-11-11, crvio/pcm.py): learned gain correction k = sigmoid(alpha (lp - lv) + beta), gate
 pi = sigmoid(a - c NIS), both trained only by the fusion loss (--lambda_fuse) instead of the hand-made frozen-frame gate
 label (--lambda_pi, removed); prior variance growing linearly in the intervals since the last call; the stillness
-probability scales the translation output; tau = time since the last visual call. One preset, PCM3 (= PCM+ with the
-gated complement). --pcm_version 3 is written into every checkpoint's opt; crvio.vio.build_model refuses anything else.
+probability scales the translation output; tau = time since the last visual call. PCM3 uses the gated complement.
+Each preset records its PCM version in the checkpoint's opt.
 
 Older designs are not served by this code: B1-B7, B1P, B7R, BM, BMC are in the frozen snapshot
 /root/VIO/legacy_crvio_20261111, PCM v1 / v2 (presets PCM, PCMC) in /root/VIO/snapshot_pcm12_20261111
@@ -39,6 +39,14 @@ PRESETS = {
         val_extra_modes=['rand25', 'rand0'],
     ),
 }
+PRESETS['PCM5'] = dict(
+    PRESETS['PCM4'],
+    pcm_version=5,
+    policy_type='risk_bucket',
+    policy_rel_drift=True,
+    fuse_frozen_weight=4.0,
+    s0_use_xi=True,
+)
 
 # Values for option keys that a checkpoint's opt may lack: test_crvio.py and tools/pcm_diag.py build the model from
 # ckpt['opt']. Earlier v3 checkpoints lack the v4 switches below, so defaulting them to the exact v3 behaviour keeps
@@ -51,6 +59,15 @@ CKPT_DEFAULTS = dict(
     xpred_max_steps=0.0,
     lambda_s0=0.05,
     val_extra_modes=[],
+    policy_type='mlp',
+    policy_input_mode='s0_motion',
+    risk_r_min=0.025,
+    risk_alpha_init=4.0,
+    policy_rel_drift=False,
+    lambda_win_drift=1.0,
+    policy_dist_floor=0.05,
+    fuse_frozen_weight=1.0,
+    s0_use_xi=False,
 )
 
 PRESET_FALLBACKS = dict(
@@ -130,6 +147,12 @@ def build_parser():
 
     # Visual-call policy
     p.add_argument('--use_policy', type=str2bool, default=True, help='false: stage 1 only, tested at full vision')
+    p.add_argument('--policy_type', choices=['mlp', 'risk_bucket'], default=None,
+                   help='visual-call policy architecture; defaults to the preset')
+    p.add_argument('--policy_input_mode', choices=['s0_motion', 's0_only'], default='s0_motion',
+                   help='risk bucket input: s0 and stillness, with optional prior motion magnitudes')
+    p.add_argument('--risk_r_min', type=float, default=0.025, help='minimum risk accumulated per interval')
+    p.add_argument('--risk_alpha_init', type=float, default=4.0, help='initial slope of the risk bucket call logit')
     p.add_argument('--policy_signal', default='full', choices=['full', 'zero'],
                    help='full: the policy reads the prior log variances; zero: ablation without them')
     p.add_argument('--policy_detach_features', type=str2bool, default=True,
@@ -137,9 +160,9 @@ def build_parser():
                         'cannot train the estimator')
     p.add_argument('--max_skip', type=int, default=0, help='safety fallback, report separately; 0 = off')
 
-    # PCM v3 / v4 (crvio/pcm.py, crvio/pcm_losses.py)
+    # PCM fusion and uncertainty (crvio/pcm.py, crvio/pcm_losses.py)
     p.add_argument('--pcm_version', type=int, default=None,
-                   help='written into the checkpoint opt; None uses preset default (3 for PCM3, 4 for PCM4)')
+                   help='written into the checkpoint opt; None uses the preset version')
     p.add_argument('--pcm_complement', type=str2bool, default=None,
                    help='PCM+: Phi also reads sg(pi * k_trans) * x_v (gated image feature); None keeps the preset')
     p.add_argument('--use_qi_mask', type=str2bool, default=None,
@@ -148,8 +171,12 @@ def build_parser():
                    help='update zv_var and eps_mean EMA only on clean/light non-blank intervals')
     p.add_argument('--fuse_balanced', type=str2bool, default=None,
                    help='class-balance L_fuse over normal/textureless/moving-frozen intervals and equalize rot/trans scales')
+    p.add_argument('--fuse_frozen_weight', type=float, default=None,
+                   help='relative weight of the moving-frozen bucket in balanced L_fuse')
     p.add_argument('--pose0_uncertainty', type=str2bool, default=None,
                    help='predict 6-DoF log-variance directly from pose0 LSTM state h0 and feed it to Policy_net')
+    p.add_argument('--s0_use_xi', type=str2bool, default=None,
+                   help='append the current IMU projection to the pose0 uncertainty head input')
     p.add_argument('--lambda_s0', type=float, default=None,
                    help='weight of the pose0 diagonal Gaussian NLL when --pose0_uncertainty is enabled')
     p.add_argument('--xpred_max_steps', type=float, default=None,
@@ -190,6 +217,12 @@ def build_parser():
     p.add_argument('--t0_from_step', type=int, default=1,
                    help='first interval of a window where T^0 is supervised. Step 0 starts from the zero state, where '
                         'speed is unobservable without vision; at test time step 0 is always visual')
+    p.add_argument('--policy_rel_drift', type=str2bool, default=None,
+                   help='normalize the stage-2 policy task by distance and add window drift supervision')
+    p.add_argument('--lambda_win_drift', type=float, default=1.0,
+                   help='window drift weight relative to the distance-normalized selected-step loss')
+    p.add_argument('--policy_dist_floor', type=float, default=0.05,
+                   help='minimum window distance (m) used to normalize the policy loss')
     p.add_argument('--lambda_c', type=float, default=3e-4,
                    help='initial weight of the expected call cost (per interval); steered by --target_usage')
     p.add_argument('--c_extra', type=float, default=1.0, help='C_extra / (C_base + C_extra), from tools/profile_cost.py')
@@ -242,6 +275,12 @@ def apply_preset(opt):
     opt.fusion = 'pcm'      # saved with the checkpoint: crvio.vio.build_model dispatches on it
     from .pcm import parse_blocks
     parse_blocks(opt.pcm_blocks)
+    if opt.policy_rel_drift and (not math.isfinite(opt.policy_dist_floor) or opt.policy_dist_floor <= 0):
+        raise ValueError('--policy_dist_floor must be finite and positive')
+    if opt.policy_rel_drift and not 0 <= opt.t0_from_step < opt.seq_len - 1:
+        raise ValueError('--t0_from_step must leave at least one interval for the policy loss')
+    if not math.isfinite(opt.fuse_frozen_weight) or opt.fuse_frozen_weight <= 0:
+        raise ValueError('--fuse_frozen_weight must be finite and positive')
     return opt
 
 

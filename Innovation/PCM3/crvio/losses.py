@@ -45,11 +45,29 @@ def stage2_loss(out, gt, q_v, opt, blank=None, frozen=None, q_i=None):
     l0 = pose_loss_per_step(out['pose0'], gt)
     l1 = pose_loss_per_step(out['pose1'], gt)
     k = opt.t0_from_step
-    terms = {'select': ((1.0 - a) * l0.detach() + a * l1.detach()).mean()}
-    terms['pose'] = l1.mean() + opt.lambda_0 * l0[:, k:].mean() + terms['select']
+    selected_loss = (1.0 - a) * l0.detach() + a * l1.detach()
+    pose_task = l1.mean() + opt.lambda_0 * l0[:, k:].mean()
+    if getattr(opt, 'policy_rel_drift', False):
+        window_gt = gt[:, k:].detach()
+        steps = window_gt.shape[1]
+        dist = window_gt[..., 3:].norm(dim=-1).sum(dim=1).clamp_min(opt.policy_dist_floor)
+        weight = ((steps * opt.b_d) / dist).clamp(max=5.0).square()
+        select = (weight[:, None] * selected_loss[:, k:]).mean()
+
+        call = a[:, k:, None]
+        selected_pose = (1.0 - call) * out['pose0'][:, k:].detach() + call * out['pose1'][:, k:].detach()
+        error = (selected_pose - window_gt).sum(dim=1).square()
+        drift = ANGLE_WEIGHT * error[:, :3].mean(dim=-1) + error[:, 3:].mean(dim=-1)
+        win_drift = (weight * drift / steps).mean()
+        terms = {'select': select, 'win_drift': win_drift, 'pose': pose_task}
+        task = pose_task + (select + opt.lambda_win_drift * win_drift)
+    else:
+        select = selected_loss.mean()
+        task = pose_task + select
+        terms = {'select': select, 'pose': task}
     terms['cost'] = opt.c_extra * out['p'].mean()      # C_base is constant here and enters the report
     terms.update(pcm_terms(out, gt, q_v, blank, opt, frozen, pose_ref=l1.mean(), q_i=q_i))
-    total = terms['pose'] + opt.lambda_c * terms['cost'] + opt.eta_r * terms['pcm']
+    total = task + opt.lambda_c * terms['cost'] + opt.eta_r * terms['pcm']
     if 's0' in out and 'pose0' in out:
         terms['nll_s0'] = pose0_nll(out['pose0'][:, k:], gt[:, k:], out['s0'][:, k:], opt.b_R, opt.b_d)
         total = total + getattr(opt, 'lambda_s0', 0.05) * terms['nll_s0']

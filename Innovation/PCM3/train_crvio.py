@@ -24,7 +24,7 @@ from crvio.geometry import euler_to_matrix, so3_log
 from crvio.perturb import PerturbConfig, apply_perturbation
 from crvio.recipe import (EMA, apply_stillness, fit_gyro_map, make_optimizer, param_groups, recalibrate_batchnorm,
                           speed_balanced_weights, visual_encoder_modules)
-from crvio.vio import build_model
+from crvio.vio import RiskBucketPolicy, build_model
 from dataset.KITTI_dataset import KITTI
 from utils import custom_transform
 from utils.utils import read_pose_from_text
@@ -58,6 +58,21 @@ def load_flownet(model, path, logger):
     target.update(match)
     model.Feature_net.load_state_dict(target)
     logger.info(f'loaded {len(match)} FlowNet tensors from {path}')
+
+
+def load_pretrained_model(model, weights):
+    """Load the estimator and reuse policy weights only when the policy architecture matches."""
+    prefix = 'Policy_net.'
+    if isinstance(model.Policy_net, RiskBucketPolicy):
+        source_policy = {k: v.shape for k, v in weights.items() if k.startswith(prefix)}
+        target_policy = {prefix + k: v.shape for k, v in model.Policy_net.state_dict().items()}
+        if source_policy != target_policy:
+            weights = {k: v for k, v in weights.items() if not k.startswith(prefix)}
+    missing, unexpected = model.load_state_dict(weights, strict=False)
+    bad = unexpected + [k for k in missing if not k.startswith(prefix)]
+    if bad:
+        raise RuntimeError(f'checkpoint does not match this preset: {bad[:8]}')
+    return sorted({k.split('.')[0] for k in missing})
 
 
 def rng_state(device, loader_gen):
@@ -160,6 +175,7 @@ def train_epoch(model, optimizer, loader, stage, temp, perturb_cfg, device, opt,
             # the target (lambda_c from KITTI left the ground policies at 0.5-8% vision).
             gap = float(out['p'].mean()) - opt.target_usage
             opt.lambda_c = float(min(max(opt.lambda_c * math.exp(opt.lambda_c_lr * gap), 1e-7), 1e-1))
+        if stage == 2 and ((opt.target_usage > 0 and 'p' in out) or getattr(opt, 'policy_rel_drift', False)):
             values['lambda_c'] = opt.lambda_c
 
         values['usage'] = float(out['a'].mean())
@@ -222,12 +238,8 @@ def main():
         model.load_state_dict(resume.get('model_raw', resume['model']))
         logger.info(f'resuming {opt.resume}: stage {resume["stage"]} after epoch {resume["epoch"]}')
     elif pretrain is not None:
-        # Only the policy may stay at its init (a run without a policy continued into stage 2).
-        missing, unexpected = model.load_state_dict(pretrain['model'], strict=False)
-        bad = unexpected + [k for k in missing if not k.startswith('Policy_net.')]
-        if bad:
-            raise RuntimeError(f'checkpoint does not match this preset: {bad[:8]}')
-        logger.info(f'continuing from {opt.pretrain}; newly initialized: {sorted({k.split(".")[0] for k in missing})}')
+        initialized = load_pretrained_model(model, pretrain['model'])
+        logger.info(f'continuing from {opt.pretrain}; newly initialized: {initialized}')
     else:
         load_flownet(model, opt.pretrain_flownet, logger)
         if model.gyro_W is not None:
