@@ -31,7 +31,7 @@
 | `m3_occlusion01` (`full`) | 29.14 / 26.00 | 48.64 / 155.84 | **14.45** / 22.24 | 14.62 / 19.81 | — | 23.89 / 19.27 | 29.96 / **17.60** |
 
 > 注：PCM3 / PCM3 nox / `bmr_g` 数据摘自 `Innovation/PCM3/docs/PROGRESS.md`（学长已有地面一阶段记录），作为同口径参照。
-> PCM4 总览采用二阶段最终权重（详情见第 7 节）；PCM5 Phase 1 复用 PCM4 一阶段权重仅重训二阶段新策略（详情与 `policy_signal=zero` 消融见第 8 节）；PCM5 路径 A 冻结 PCM4 二阶段估计器仅训新策略 20 轮，同主干下 `learned` 降至 **`6.48 / 15.36`**（32.12% 用量）、`match25` 降至 **`6.63 / 15.94`**（25.80% 用量，详情见第 9 节）。
+> PCM4 总览采用二阶段最终权重（详情见第 7 节）；PCM5 Phase 1 复用 PCM4 一阶段权重仅重训二阶段新策略（详情与 `policy_signal=zero` 消融见第 8 节）；PCM5 路径 A 冻结 PCM4 二阶段估计器仅训新策略 20 轮，同主干下 `learned` 降至 **`6.48 / 15.36`**（32.12% 用量）、`match25` 降至 **`6.63 / 15.94`**（25.80% 用量，详情见第 9 节）；含动作 D 的 PCM5 从头两阶段重训出现明显负优化（主干退至 `9.35 / 11.11`，已证伪动作 D，详情见第 10 节）。
 
 ---
 
@@ -345,5 +345,55 @@
 2. **开启 `s0` 在强主干上首次于 `t_rel` 与 `r_rel` 双项优于 `s0=0`**：`learned` `6.48% / 15.36` vs `6.59% / 15.58`，`match25` `6.63% / 15.94` vs `6.76% / 16.63`（同时因旧 `U_pose0` 仍偏高，用量高出约 2~3.7%）。
 3. **时间间隔分布与跨平台预算均衡均保持健康**：`learned` 连点率 `7.39%~9.96%`、`max_gap` 7~13 步；`match25` 全序列 `0.00%` 连点、`max_gap` 10~19 步。
 4. **残留短板与下一步**：20 轮结束时 `lambda_c` 仍在向 25% 回调中（故 `learned` 实测 `32.1%` 偏高）；遮挡序列仍高于 `interval4`（`14.89%` vs `13.92%`），需通过 Phase 2 从头重训完整 PCM5 一阶段（`--fuse_frozen_weight 4.0 --s0_use_xi true`）压低冻结/遮挡门控并进一步提升 `U_pose0` 质量。
+
+---
+
+## 10. 实验记录 #6：PCM5 Phase 2 全重训消融——动作 D 证伪（`pcm5_ground_s1/s2_gpu2_s0`，seed 0）
+
+### 10.1 实验配置与运行记录
+
+- **实验目的**：按 [IMPROVE.md](IMPROVE.md) Phase 2 从头验证动作 D（`--fuse_frozen_weight 4.0 --s0_use_xi true`）叠加动作 A+B+C（`RiskBucketPolicy` + `L_win_drift` + 路程归一化）的完整端到端 `40 + 40` 两阶段训练效果。
+- **训练配置**（严格对齐地面 `40 + 40` 配方，`batch_size=32`、`amp=bf16`、`seed=0`）：
+  - **一阶段（`pcm5_ground_s1_gpu2_s0`）**：FlowNet 预训练初始化，`--preset PCM5 --stage 1 --fuse_frozen_weight 4.0 --s0_use_xi true --epochs_stage1 40 --lr_stage1 3.5e-4`；北京时间 2026-11-27 01:24 → 04:53 完成训练，05:32 完成矩阵与机制诊断。第 39 轮 `m2_tree` 验证：`VAL full 14.37% / 24.53`、`VAL_rand25 13.77% / 22.44`、`VAL_rand0 6.36% / 26.66`。
+  - **二阶段（`pcm5_ground_s2_gpu2_s0`）**：加载一阶段 EMA 权重，`--preset PCM5 --stage 2 --fuse_frozen_weight 4.0 --s0_use_xi true --epochs_stage2 40 --lr_policy 1e-4 --lr_est 1e-5 --freeze_est_epochs 10 --target_usage 0.25 --stage2_freeze_visual true`；北京时间 05:32 → 08:53 完成训练，10:23 完成主矩阵、`--policy_signal zero` 消融矩阵、`call_gaps.json` 与二阶段机制诊断（`status.txt`: `exit=0 phase=complete`）。第 39 轮 `m2_tree` 验证：`t_rel=11.72%`、`r_rel=27.84°/100m`、`usage=24.17%`。
+  - **学得策略参数**：`alpha=3.856`、`theta=0.943`，首层权重输入能量占比 `s0 71.2% / motion 18.2% / p_still 10.6%`。
+- **服务器产物与仓库归档**：
+  - 服务器路径：`/home/ubuntu/VIO/Innovation/PCM3/results/{pcm5_ground_s1_gpu2_s0,pcm5_ground_s2_gpu2_s0,pcm5_ground_full_gpu2_s0}/`
+  - 仓库归档：[一阶段 summary](Innovation/PCM3/benchmarks/evidence/pcm5_ground_s1_gpu2_s0/summary.json)、[一阶段 diag](Innovation/PCM3/benchmarks/evidence/pcm5_ground_s1_gpu2_s0/diag_last.json)、[二阶段 summary](Innovation/PCM3/benchmarks/evidence/pcm5_ground_s2_gpu2_s0/summary.json)、[二阶段 `s0=0` summary](Innovation/PCM3/benchmarks/evidence/pcm5_ground_s2_gpu2_s0/zero_summary.json)、[二阶段 diag](Innovation/PCM3/benchmarks/evidence/pcm5_ground_s2_gpu2_s0/diag_last.json)、[间隔诊断 call_gaps](Innovation/PCM3/benchmarks/evidence/pcm5_ground_s2_gpu2_s0/call_gaps.json)、[启动脚本 launch.sh](Innovation/PCM3/benchmarks/evidence/pcm5_ground_s2_gpu2_s0/launch.sh)
+
+### 10.2 两阶段矩阵评测与 `policy_signal=zero` 消融
+
+| 模式 | 决策运行数 | Usage (%) | 一阶段 `t_rel` / `r_rel` | 二阶段 `t_rel` / `r_rel` | 二阶段 `t_rmse` (m) | 二阶段 `r_rmse` (°) | 二阶段 `m3_occlusion01` `t_rel` / `r_rel` (usage) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `full` | 1 | 100.00 | 12.75 / 18.11 | **9.35** / 18.54 | 0.007508 | 0.092253 | 26.86 / 29.40 (100.0%) |
+| `rand50` | 3 | 49.91±0.70 | 13.77±0.18 / 17.42±0.15 | 10.41±0.13 / 16.78±0.26 | 0.007942 | 0.093957 | 22.23 / 28.87 (50.3%) |
+| `rand25` | 3 | 25.24±0.56 | 14.53±0.38 / 17.90±0.25 | 11.51±0.32 / 17.36±0.16 | 0.008611 | 0.094814 | 17.22 / 27.61 (24.8%) |
+| `rand10` | 3 | 9.88±0.50 | 14.96±0.18 / 18.69±0.16 | 12.27±0.27 / 18.10±0.09 | 0.009173 | 0.096059 | 16.03 / 26.70 (10.2%) |
+| `rand0` | 1 | 0.05 | 15.45 / 20.97 | 15.87 / 20.63 | 0.010166 | 0.098476 | **14.86** / 25.79 (0.05%) |
+| `blank` | 1 | 100.00 | 19.47 / 19.92 | 17.82 / 20.85 | 0.010673 | 0.096956 | 24.32 / 28.63 (100.0%) |
+| `interval4` | 1 | 25.01 | — | 11.11 / 17.08 | 0.008366 | 0.094299 | 17.59 / 28.02 (25.0%) |
+| `learned` (`s0` 开启) | 5 | 26.75±0.16 | — | 11.16±0.11 / 16.92±0.15 | 0.008303 | 0.094429 | 19.58 / 28.58 (37.0%) |
+| `match25` (`s0` 开启) | 1 | 29.48 | — | 11.08 / **16.56** | **0.008256** | 0.094551 | 21.50 / 28.98 (45.3%) |
+| `learned` (`s0=0`) | 5 | 21.64±0.23 | — | 11.23±0.17 / 17.57±0.16 | 0.008506 | 0.095149 | 17.24 / 27.78 (22.3%) |
+| `match25` (`s0=0`) | 1 | 25.65 | — | **10.94** / 17.53 | 0.008299 | 0.094434 | 18.00 / 28.18 (25.6%) |
+
+> 注：`match25` 在 `m2_tree` 上校准的阈值分别为 `0.27734`（`s0` 开启）与 `0.17578`（`s0=0`）。策略时间分布依然健康：`learned` 连点率 `gap=1` 为 `5.76%~11.21%`、`max_gap` 为 `7~14` 步；`match25` 全序列 `gap=1=0.00%`、`max_gap` 为 `6~15` 步。
+
+### 10.3 机制诊断对比与动作 D 证伪根因
+
+| 机制诊断项（3 条正常主表均值 / `m2_tree`） | `PCM4` 一阶段 (`fuse_w=1, s0_xi=F`) | **`PCM5` 一阶段 (`fuse_w=4, s0_xi=T`)** | **`PCM5` 二阶段 (`diag_last.json`)** |
+| :--- | :---: | :---: | :---: |
+| 冻结帧平移门控 `pi_trans_frozen` | **0.694** | **0.989**（失效） | **0.991**（失效） |
+| 冻结帧平移增益比 `gain_ratio_frozen` | 1.013 | 0.623（来自全局压低 `k_trans`） | 0.549 |
+| 无纹理平移增益比 `gain_ratio_uniform` | ~0.2x | 0.113 | 0.087 |
+| 无纹理 `sigma_v` 放大比（uniform/dark/cover） | 4.54~4.77 | 3.89~4.05 | 4.11~4.34 |
+| 正常序列停车净漂移均值 `stop_net_m` (`m2_building2`) | **0.074 m** | 0.278 m（`0.455 m`） | 0.232 m |
+| `m2_tree` 先验方差 Spearman `spearman_varp_err` | **0.250** | 0.136 | 0.153 |
+| `m2_tree` `s0` 相关性 `spearman_s0_pose0_err` | **0.237** | **0.098**（暴跌） | **0.144** |
+
+**证伪结论（明确归因至动作 D 的两项改动）**：
+1. **`--fuse_frozen_weight 4.0` 触发“压低全局视觉增益代替关闭异常门控”的优化捷径**：一阶段 ep 39 融合标量对比显示，相比 `PCM4`（`beta_trans=-1.32, a_trans=4.20, c_trans=0.385, k_trans=0.292`），加权至 `4.0` 后优化器直接压低全局偏置 `beta_trans=-1.88`（拉低所有正常帧的基础增益 `k_trans=0.249`），反将门控拉成常开（`a_trans=5.42, c_trans=0.177`，`pi_trans_frozen=0.989`），削弱了正常画面的视觉利用，使整套主干 `t_rel` 落后 `PCM4` 3~4.5 个点（`m2_building2 full 14.89%` vs `PCM4 8.76%`）。
+2. **`--s0_use_xi true` 导致 `U_pose0` 过拟合训练集 IMU 特征**：额外拼接 256 维 `x_i` 后，训练 `nll_s0` 略降（`-1.860 → -1.872`），但验证集 `m2_tree` Spearman 相关性从 `0.237` 暴跌至 `0.098`（二阶段仅回升至 `0.144`），使开启 `s0` 在 M3 上用量虚高至 `43%~45%`、`match25` 略输于 `s0=0`（`11.08%` vs `10.94%`）。
+3. **有效性与后续方向**：即便在退化的主干上，二阶段动作 A+B+C（`RiskBucketPolicy + L_win_drift`）仍保持无连点、短盲区、且同主干击败 `rand25 (11.51%)`。因此**应撤回动作 D 原方案**；若需攻克冻结帧门控，应改为**将 `L_fuse` 梯度解耦为 `L_gain`（正常+无纹理帧，冻结 $\pi$）与 `L_gate`（正常+冻结帧，冻结 $k$）**，从数学上堵死压低全局 $k$ 的捷径。
 
 
