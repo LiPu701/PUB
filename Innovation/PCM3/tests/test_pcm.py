@@ -1154,7 +1154,10 @@ def test_pcm5_risk_bucket_resets_on_call_and_grows_monotonically_on_skip():
 def test_pcm5_risk_bucket_is_causal_and_ignores_htop():
     model = make_model('PCM5').eval()
     assert model.Policy_net.net[0].normalized_shape == (9,)
-    assert model.U_pose0[0].normalized_shape == (model.opt.rnn_hidden_size + model.opt.x_dim,)
+    assert model.opt.s0_use_xi is False and model.opt.fuse_frozen_weight == 1.0
+    assert model.U_pose0[0].normalized_shape == (model.opt.rnn_hidden_size,)
+    assert make_model('PCM5', '--s0_use_xi', 'true').U_pose0[0].normalized_shape == (
+        model.opt.rnn_hidden_size + model.opt.x_dim,)
     imgs, imus, mask, _, _ = make_batch(t=1)
     window = model.imu_windows(imus, mask, 1)[:, 0]
     state = model.init_state(B, DEVICE)
@@ -1216,7 +1219,7 @@ def test_pcm5_pretrain_from_pcm4_stage1_reinitializes_policy_cleanly(tmp_path):
     torch.save({'model': source.state_dict(), 'opt': vars(source.opt), 'stage': 1}, path)
     del source
     checkpoint = torch.load(path, map_location=DEVICE, weights_only=True)
-    target = make_model('PCM5', '--stage', '2', '--s0_use_xi', 'false')
+    target = make_model('PCM5', '--stage', '2')
     initial_policy = {key: value.clone() for key, value in target.Policy_net.state_dict().items()}
     assert load_pretrained_model(target, checkpoint['model']) == ['Policy_net']
     for key, value in target.state_dict().items():
@@ -1226,7 +1229,7 @@ def test_pcm5_pretrain_from_pcm4_stage1_reinitializes_policy_cleanly(tmp_path):
 
 
 def test_pcm5_fuse_frozen_weight_amplifies_gate_closing_grad():
-    model = make_model('PCM5').eval()
+    model = make_model('PCM5', '--fuse_frozen_weight', '4.0').eval()
     net, opt = model.PCM_net, model.opt
     assert opt.fuse_frozen_weight == 4.0
     fuse_loss = moving_frozen_fuse_loss(model)

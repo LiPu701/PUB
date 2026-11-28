@@ -44,8 +44,10 @@ PRESETS['PCM5'] = dict(
     pcm_version=5,
     policy_type='risk_bucket',
     policy_rel_drift=True,
-    fuse_frozen_weight=4.0,
-    s0_use_xi=True,
+    # Action D (fuse_frozen_weight=4.0, s0_use_xi=True) degraded stage-1 backbone, gate, and s0 generalization
+    # in Exp #6 (Result.md Section 10); keep CLI flags for ablation while reverting PCM5 defaults to safe values.
+    fuse_frozen_weight=1.0,
+    s0_use_xi=False,
 )
 
 # Values for option keys that a checkpoint's opt may lack: test_crvio.py and tools/pcm_diag.py build the model from
