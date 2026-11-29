@@ -49,6 +49,13 @@ PRESETS['PCM5'] = dict(
     fuse_frozen_weight=1.0,
     s0_use_xi=False,
 )
+PRESETS['PCM6'] = dict(
+    PRESETS['PCM5'],
+    pcm_version=6,
+    fuse_decoupled=True,
+    gate_frozen_weight=2.0,
+    est_lr_after_freeze=True,
+)
 
 # Values for option keys that a checkpoint's opt may lack: test_crvio.py and tools/pcm_diag.py build the model from
 # ckpt['opt']. Earlier v3 checkpoints lack the v4 switches below, so defaulting them to the exact v3 behaviour keeps
@@ -70,6 +77,11 @@ CKPT_DEFAULTS = dict(
     policy_dist_floor=0.05,
     fuse_frozen_weight=1.0,
     s0_use_xi=False,
+    fuse_decoupled=False,
+    gate_frozen_weight=2.0,
+    est_lr_after_freeze=False,
+    grad_accum=1,
+    max_vram_gb=0.0,
 )
 
 PRESET_FALLBACKS = dict(
@@ -108,6 +120,10 @@ def build_parser():
     p.add_argument('--rnn_dropout_between', type=float, default=0.2)
     p.add_argument('--seq_len', type=int, default=11)
     p.add_argument('--batch_size', type=int, default=16)
+    p.add_argument('--grad_accum', type=int, default=1,
+                   help='gradient accumulation micro-steps per optimizer step (e.g. batch_size=16, grad_accum=2 -> eff 32)')
+    p.add_argument('--max_vram_gb', type=float, default=0.0,
+                   help='>0: hard per-process CUDA memory cap in GiB via torch.cuda.set_per_process_memory_fraction')
     p.add_argument('--weight_decay', type=float, default=5e-6, help='coupled L2 of --optimizer adam')
     p.add_argument('--dt', type=float, default=0.1, help='image interval in seconds')
 
@@ -175,6 +191,10 @@ def build_parser():
                    help='class-balance L_fuse over normal/textureless/moving-frozen intervals and equalize rot/trans scales')
     p.add_argument('--fuse_frozen_weight', type=float, default=None,
                    help='relative weight of the moving-frozen bucket in balanced L_fuse')
+    p.add_argument('--fuse_decoupled', type=str2bool, default=None,
+                   help='PCM6: split L_fuse into L_gain (normal+textureless, sg(pi)) and L_gate (normal+frozen, sg(k))')
+    p.add_argument('--gate_frozen_weight', type=float, default=None,
+                   help='relative weight of moving-frozen vs normal bucket in decoupled L_gate when frozen is present')
     p.add_argument('--pose0_uncertainty', type=str2bool, default=None,
                    help='predict 6-DoF log-variance directly from pose0 LSTM state h0 and feed it to Policy_net')
     p.add_argument('--s0_use_xi', type=str2bool, default=None,
@@ -244,6 +264,8 @@ def build_parser():
     p.add_argument('--stage2_freeze_visual', type=str2bool, default=True,
                    help='stage 2 keeps the visual encoder (FlowNet + visual_head) fixed, in eval mode')
     p.add_argument('--freeze_est_epochs', type=int, default=0, help='optional stabilization at stage 2 start')
+    p.add_argument('--est_lr_after_freeze', type=str2bool, default=None,
+                   help='start estimator cosine LR schedule at peak lr_est after freeze_est_epochs instead of decaying while frozen')
     p.add_argument('--temp_init', type=float, default=5.0)
     p.add_argument('--eta', type=float, default=0.05)
     p.add_argument('--warmup_epochs', type=float, default=1.0)

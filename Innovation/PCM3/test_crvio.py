@@ -109,7 +109,9 @@ def main():
             bounds = (0.0, 1.0)
         else:
             raise ValueError('--match_usage needs --decision threshold')
-        threshold, usage = calibrate_threshold(Evaluator(opt, val_seq), model, device, args.match_usage, rule_for, *bounds)
+        cal_iters = 12 if args.match_usage < 20 else 8
+        threshold, usage = calibrate_threshold(
+            Evaluator(opt, val_seq), model, device, args.match_usage, rule_for, *bounds, iters=cal_iters)
         print(f'calibrated on {val_seq}: threshold={threshold:.5f}, validation usage={usage:.2f}%')
 
     perturb = build_perturb(args)

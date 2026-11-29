@@ -82,6 +82,15 @@ def _balanced_bucket_mean(values, masks, weights=None):
     return (means * used).sum() / torch.where(total_weight > 0, total_weight, 1.0)
 
 
+def _decoupled_gate_mean(values, m_clean, m_shut, shut_weight=2.0, clean_only_weight=0.05):
+    """Epoch-balanced gate loss: moving-frozen spans appear in ~35% of batches, so pure-clean batches receive a small
+    anchor weight instead of pushing c -> 0 unopposed, while batches with frozen frames balance clean vs shut."""
+    has_shut = (m_shut.sum() > 0).to(values.dtype)
+    paired = _balanced_bucket_mean(values, (m_clean, m_shut), (1.0, shut_weight))
+    clean_mean = (values * m_clean).sum() / m_clean.sum().clamp(min=1.0)
+    return has_shut * paired + (1.0 - has_shut) * clean_only_weight * clean_mean
+
+
 def pcm_terms(out, gt, q_v, blank, opt, frozen=None, pose_ref=None, q_i=None):
     """PCM v3 / v4 losses.
 
@@ -132,7 +141,17 @@ def pcm_terms(out, gt, q_v, blank, opt, frozen=None, pose_ref=None, q_i=None):
     rm, tm, _ = out['ro_mu']
     moving = torch.stack([(y_rot.norm(dim=-1) > ROT_MOVING), (y_trans.norm(dim=-1) > TRANS_MOVING)], -1).to(gt.dtype)
     shut = frozen[..., None] * moving
-    if getattr(opt, 'fuse_balanced', False):
+    if getattr(opt, 'fuse_decoupled', False) and 'ro_mu_gain' in out and 'ro_mu_gate' in out:
+        rg, tg, _ = out['ro_mu_gain']
+        rp_g, tp_g, _ = out['ro_mu_gate']
+        m_other = (1.0 - frozen) * (1.0 - textureless)
+        gain_rot = _balanced_bucket_mean(((rg - y_rot) ** 2).mean(-1), (m_other, textureless))
+        gain_trans = _balanced_bucket_mean(((tg - y_trans) ** 2).mean(-1), (m_other, textureless))
+        gw = getattr(opt, 'gate_frozen_weight', 2.0)
+        gate_rot = _decoupled_gate_mean(((rp_g - y_rot) ** 2).mean(-1), m_other, shut[..., 0], gw)
+        gate_trans = _decoupled_gate_mean(((tp_g - y_trans) ** 2).mean(-1), m_other, shut[..., 1], gw)
+        fuse = 0.5 * (wr + wt) * (0.5 * (gain_rot + gain_trans) + 0.5 * (gate_rot + gate_trans))
+    elif getattr(opt, 'fuse_balanced', False):
         e_rot = ((rm - y_rot) ** 2).mean(-1)
         e_trans = ((tm - y_trans) ** 2).mean(-1)
         m_other = (1.0 - frozen) * (1.0 - textureless)

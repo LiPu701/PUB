@@ -57,8 +57,8 @@ def summarize(payload, spec):
 
 def validate_checkpoint(ckpt, spec, policy, protocol):
     opt = ckpt['opt']
-    if opt.get('pcm_version') not in (3, 4, 5):
-        raise ValueError('This suite accepts PCM v3/v4/v5 checkpoints only')
+    if opt.get('pcm_version') not in (3, 4, 5, 6):
+        raise ValueError('This suite accepts PCM v3..v6 checkpoints only')
     for key, expected in [('train_seq', spec['train']), ('val_seq', spec['val']), ('test_seq', spec['test'])]:
         if list(opt[key]) != expected:
             raise ValueError(f'{key} differs from frozen protocol: {opt[key]} != {expected}')
@@ -79,7 +79,11 @@ def validate_checkpoint(ckpt, spec, policy, protocol):
 
 def commands(args, protocol):
     spec = protocol['datasets'][args.dataset]
-    cases = protocol['estimator_cases'] + (protocol['policy_cases'] if args.include_policy else [])
+    cases = list(protocol['estimator_cases']) + (list(protocol['policy_cases']) if args.include_policy else [])
+    if args.include_policy:
+        for u in getattr(args, 'extra_match', None) or []:
+            cases.append({'name': f'match{u}', 'runs': 1,
+                          'args': ['--policy', 'learned', '--decision', 'threshold', '--match_usage', str(u)]})
     policy_signal = getattr(args, 'policy_signal', None)
     result = []
     for case in cases:
@@ -103,6 +107,8 @@ def main():
     p.add_argument('--name', required=True, help='new output prefix; existing outputs are refused')
     p.add_argument('--gpu', type=int, default=0)
     p.add_argument('--include-policy', action='store_true')
+    p.add_argument('--extra-match', nargs='*', type=int, default=[],
+                   help='extra threshold-calibrated usage targets (%%) to evaluate when --include-policy is set')
     p.add_argument('--policy_signal', choices=['full', 'zero'],
                    help='override the learned and calibrated policies for an uncertainty ablation')
     p.add_argument('--dry-run', action='store_true')

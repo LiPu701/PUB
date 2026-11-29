@@ -128,7 +128,7 @@ def test_v3_checkpoint_options_load_and_older_designs_are_refused():
 
 
 def test_presets_keep_the_recipe_and_drop_the_v2_options():
-    assert sorted(PRESETS) == ['PCM3', 'PCM4', 'PCM5'] and build_parser().get_default('preset') == 'PCM3'
+    assert sorted(PRESETS) == ['PCM3', 'PCM4', 'PCM5', 'PCM6'] and build_parser().get_default('preset') == 'PCM3'
     a = vars(apply_preset(build_parser().parse_args([])))
     assert a['preset'] == 'PCM3' and a['pcm_version'] == 3 and a['lambda_fuse'] == 0.05 and a['pcm_complement']
     assert a['pcm_gate'] and a['pcm_tau_max'] == 9.0
@@ -1263,3 +1263,106 @@ def test_pcm5_frozen_estimator_keeps_weights_and_buffers_unchanged():
     after = model.state_dict()
     for k, v in before.items():
         assert torch.equal(v, after[k]), k
+
+
+# ------------------------------------------------------------------ PCM v6 improvements
+def test_pcm6_decoupled_fuse_separates_gain_and_gate_and_closes_sparse_frozen_gate():
+    model = make_model('PCM6').train()
+    net, opt = model.PCM_net, model.opt
+    assert opt.pcm_version == 6 and opt.fuse_decoupled and opt.est_lr_after_freeze
+    # 1. On real PCM6 forward_train, L_fuse still touches ONLY {gain_alpha, gain_beta, gate_a, gate_c}
+    imgs, imus, mask, gt, q = make_batch()
+    blank = torch.zeros(B, T, device=DEVICE); blank[0, 1:4] = 1.0
+    frozen = torch.zeros(B, T, device=DEVICE); frozen[1, 2:4] = 1.0
+    gt[1, 2:4, 3] = opt.b_d
+    out = model.forward_train(imgs, imus, mask, stage=1, schedule=torch.ones(B, T, device=DEVICE),
+                              q_v=q, q_i=q, blank=blank)
+    terms = L.stage1_loss(out, gt, q, opt, blank=blank, frozen=frozen, q_i=q)
+    (opt.lambda_fuse * terms['fuse']).backward()
+    touched = {n for n, p in model.named_parameters() if p.grad is not None and float(p.grad.abs().sum()) > 0}
+    assert touched == {'PCM_net.' + n for n in FUSE_SCALARS}, sorted(touched)
+
+    # 2. Moving-frozen error NEVER sends gradient to gain_alpha / gain_beta (blocks the beta_trans shortcut!)
+    model.zero_grad()
+    steps = 6
+    z_hat = torch.zeros(steps, net.z_dim, device=DEVICE)
+    z_v = torch.zeros_like(z_hat); z_v[1, net.H_rot.in_features] = 3.0
+    x, lv = torch.zeros(steps, opt.x_dim, device=DEVICE), torch.zeros(steps, 2, device=DEVICE)
+    with torch.no_grad():
+        net.H_trans.weight.zero_(); net.H_trans.weight[0, 0] = 1.0; net.H_trans.bias.zero_()
+    _, info = net.fuse(x, z_hat, lv, z_v, lv, x)
+    out_syn = dict(
+        vb={'z': z_v.unsqueeze(0), 'lv_v': lv.unsqueeze(0)},
+        z_hat=z_hat.unsqueeze(0), lv_p=lv.unsqueeze(0),
+        tau=torch.ones(1, steps, 1, device=DEVICE) * opt.dt, zv_var=torch.ones(net.z_dim, device=DEVICE),
+        ro_v=tuple(v.unsqueeze(0) for v in net.readout(z_v)),
+        ro_p=tuple(v.unsqueeze(0) for v in net.readout(z_hat)),
+        ro_mu=tuple(v.unsqueeze(0) for v in net.readout(info['mu_loss'], detach_params=True)),
+        ro_mu_gain=tuple(v.unsqueeze(0) for v in net.readout(info['mu_gain'], detach_params=True)),
+        ro_mu_gate=tuple(v.unsqueeze(0) for v in net.readout(info['mu_gate'], detach_params=True)),
+        k=info['k'].unsqueeze(0), pi=info['pi'].unsqueeze(0), nis=info['nis'].unsqueeze(0),
+    )
+    gt_syn = torch.zeros(1, steps, 6, device=DEVICE); gt_syn[0, 1, 3] = -opt.b_d
+    frz = torch.zeros(1, steps, device=DEVICE); frz[0, 1] = 1.0
+    q1 = torch.ones(1, steps, device=DEVICE)
+    f_loss1 = PL.pcm_terms(out_syn, gt_syn, q1, frz, opt, frozen=frz)['fuse']
+    g_alpha1, g_beta1, _, g_c1 = torch.autograd.grad(
+        f_loss1, (net.gain_alpha, net.gain_beta, net.gate_a, net.gate_c), retain_graph=True)
+    gt_syn2 = gt_syn.clone(); gt_syn2[0, 1, 3] = -5.0 * opt.b_d
+    f_loss2 = PL.pcm_terms(out_syn, gt_syn2, q1, frz, opt, frozen=frz)['fuse']
+    g_alpha2, g_beta2, _, g_c2 = torch.autograd.grad(
+        f_loss2, (net.gain_alpha, net.gain_beta, net.gate_a, net.gate_c))
+    assert torch.equal(g_alpha1, g_alpha2) and torch.equal(g_beta1, g_beta2)
+    assert float(g_c2[1]) < float(g_c1[1]) < 0.0  # frozen error pushes gate_c UP and leaves alpha/beta untouched
+
+    # 3. Realistic sparse-frozen simulation (frozen present in only 35% of batches): gate closes < 0.25 while k stays high
+    s_net = small_pcm(gate=True)
+    optim = torch.optim.Adam([s_net.gain_alpha, s_net.gain_beta, s_net.gate_a, s_net.gate_c], lr=3e-3)
+    gen = torch.Generator().manual_seed(7)
+    n, z = 128, s_net.z_dim
+    lp, lv0 = torch.zeros(2 * n, 2), torch.zeros(2 * n, 2)
+    for step in range(1200):
+        has_frz = (step % 3 == 0)  # ~33% of batches have frozen frames
+        z_true = torch.randn(2 * n, z, generator=gen)
+        zh = z_true + torch.randn(2 * n, z, generator=gen)
+        ev = 0.5 * torch.randn(2 * n, z, generator=gen)
+        if has_frz:
+            ev[n:] = 3.0 * torch.randn(n, z, generator=gen)
+        _, inf = s_net.fuse(torch.zeros(2 * n, 8), zh, lp, z_true + ev, lv0, torch.zeros(2 * n, 8))
+        rg, tg, _ = s_net.readout(inf['mu_gain'], detach_params=True)
+        rpg, tpg, _ = s_net.readout(inf['mu_gate'], detach_params=True)
+        r0, t0, _ = s_net.readout(z_true)
+        m_clean = torch.ones(2 * n)
+        m_shut = torch.zeros(2 * n)
+        if has_frz:
+            m_clean[n:] = 0.0
+            m_shut[n:] = 1.0
+        eg = ((tg - t0) ** 2).mean(-1)
+        ep = ((tpg - t0) ** 2).mean(-1)
+        loss = (eg * m_clean).sum() / m_clean.sum() + PL._decoupled_gate_mean(ep, m_clean, m_shut, 2.0)
+        optim.zero_grad()
+        loss.backward()
+        optim.step()
+    # Evaluate on a batch with half clean, half frozen (same overlapping NIS distribution as test_fusion_loss_teaches_the_gate)
+    z_true = torch.randn(2 * n, z, generator=gen)
+    zh = z_true + torch.randn(2 * n, z, generator=gen)
+    ev = torch.cat([0.5 * torch.randn(n, z, generator=gen), 3.0 * torch.randn(n, z, generator=gen)])
+    _, inf = s_net.fuse(torch.zeros(2 * n, 8), zh, lp, z_true + ev, lv0, torch.zeros(2 * n, 8))
+    k_clean = float(inf['k'][:n, 1].mean())
+    g_clean = float((inf['k'][:n, 1] * inf['pi'][:n, 1]).mean())
+    pi_frozen = float(inf['pi'][n:, 1].mean())
+    assert 0.72 < k_clean < 0.88 and g_clean > 0.55 and pi_frozen < 0.25, (k_clean, g_clean, pi_frozen)
+
+
+def test_pcm6_est_lr_after_freeze_starts_peak_cosine_at_unfreeze():
+    from train_crvio import cosine_lr
+    epochs, freeze, iters, peak, min_r = 40, 10, 100, 1e-5, 0.01
+    warmup = iters
+    etot = (epochs - freeze) * iters
+    # Frozen epochs: 0.0; first unfrozen epoch (ep=10): ramps from >0 up to peak at end of warmup
+    lr_start = cosine_lr(0 + 1, etot, warmup, peak, min_r)
+    lr_peak = cosine_lr(warmup, etot, warmup, peak, min_r)
+    lr_end = cosine_lr(etot - 1, etot, warmup, peak, min_r)
+    assert 0.0 < lr_start < peak
+    assert lr_peak == pytest.approx(peak)
+    assert lr_end == pytest.approx(peak * min_r, rel=1e-2)

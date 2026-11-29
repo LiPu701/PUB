@@ -135,20 +135,39 @@ def resumed_lambda_c(opt, resume):
     return opt.lambda_c
 
 
-def train_epoch(model, optimizer, loader, stage, temp, perturb_cfg, device, opt, logger, ep, sched, ema=None):
+def train_epoch(model, optimizer, loader, stage, temp, perturb_cfg, device, opt, logger, ep, sched, ema=None,
+                est_sched=None):
     """sched = (first global step of this epoch, total steps of the stage, warmup steps)."""
-    sums, counts, count = {}, {}, 0
+    sums, counts = {}, {}
     step0, total, warmup = sched
-    for i, (imgs, imus, gts, _, _) in enumerate(loader):
-        if opt.limit_batches and i >= opt.limit_batches:
+    accum = max(int(getattr(opt, 'grad_accum', 1)), 1)
+    raw_limit = min(len(loader), opt.limit_batches * accum) if opt.limit_batches else len(loader)
+    raw_limit = (raw_limit // accum) * accum
+    iters = max(raw_limit // accum, 1)
+    p_acc, p_n = 0.0, 0
+    for raw_i, (imgs, imus, gts, _, _) in enumerate(loader):
+        if raw_i >= raw_limit:
             break
-        for g in optimizer.param_groups:
-            g['lr'] = cosine_lr(step0 + i, total, warmup, g['peak'], opt.min_lr_ratio)
+        step_idx = raw_i // accum
+        is_first = (raw_i % accum == 0)
+        is_last = ((raw_i + 1) % accum == 0)
+        if is_first:
+            for g in optimizer.param_groups:
+                if est_sched is not None and g['name'].startswith('est'):
+                    if est_sched == 'frozen':
+                        g['lr'] = 0.0
+                    else:
+                        es0, etot, ewarm = est_sched
+                        g['lr'] = cosine_lr(es0 + step_idx, etot, ewarm, g['peak'], opt.min_lr_ratio)
+                else:
+                    g['lr'] = cosine_lr(step0 + step_idx, total, warmup, g['peak'], opt.min_lr_ratio)
+            optimizer.zero_grad()
+            p_acc, p_n = 0.0, 0
+
         imgs, imus, gts = imgs.to(device).float(), imus.to(device).float(), gts.to(device).float()
         imgs, imus, gts = apply_stillness(imgs, imus, gts, opt.still_aug)
         imgs, imus, imu_mask, q_v, q_i, blank, frozen = apply_perturbation(imgs, imus, perturb_cfg, return_frozen=True)
 
-        optimizer.zero_grad()
         if stage == 1:
             schedule = L.stage1_schedule(imgs.shape[0], imgs.shape[1] - 1, opt, device)
             out = model.forward_train(imgs, imus, imu_mask, stage=1, schedule=schedule,
@@ -161,32 +180,36 @@ def train_epoch(model, optimizer, loader, stage, temp, perturb_cfg, device, opt,
 
         loss = terms['total']
         if not torch.isfinite(loss):
-            raise RuntimeError(f'non-finite loss at epoch {ep}, batch {i}: '
+            raise RuntimeError(f'non-finite loss at epoch {ep}, batch {raw_i}: '
                                + str({k: float(v) for k, v in terms.items()}))
-        loss.backward()
-        values = {k: float(v) for k, v in terms.items()}
-        if opt.grad_clip > 0:   # the norm before clipping
-            values['gnorm'] = float(torch.nn.utils.clip_grad_norm_(model.parameters(), opt.grad_clip))
-        optimizer.step()
-        if ema is not None:
-            ema.update(model)
-        if stage == 2 and opt.target_usage > 0 and 'p' in out:
-            # Dual ascent on the call cost: log lambda_c follows the gap between the mean call probability and
-            # the target (lambda_c from KITTI left the ground policies at 0.5-8% vision).
-            gap = float(out['p'].mean()) - opt.target_usage
-            opt.lambda_c = float(min(max(opt.lambda_c * math.exp(opt.lambda_c_lr * gap), 1e-7), 1e-1))
-        if stage == 2 and ((opt.target_usage > 0 and 'p' in out) or getattr(opt, 'policy_rel_drift', False)):
-            values['lambda_c'] = opt.lambda_c
+        (loss / accum).backward()
+        if 'p' in out:
+            p_acc += float(out['p'].mean())
+            p_n += 1
 
+        values = {k: float(v) for k, v in terms.items()}
         values['usage'] = float(out['a'].mean())
+        if is_last:
+            if opt.grad_clip > 0:   # the norm before clipping
+                values['gnorm'] = float(torch.nn.utils.clip_grad_norm_(model.parameters(), opt.grad_clip))
+            optimizer.step()
+            if ema is not None:
+                ema.update(model)
+            if stage == 2 and opt.target_usage > 0 and p_n > 0:
+                # Dual ascent on the call cost: log lambda_c follows the gap between the mean call probability and
+                # the target (lambda_c from KITTI left the ground policies at 0.5-8% vision).
+                gap = (p_acc / p_n) - opt.target_usage
+                opt.lambda_c = float(min(max(opt.lambda_c * math.exp(opt.lambda_c_lr * gap), 1e-7), 1e-1))
+            if stage == 2 and ((opt.target_usage > 0 and p_n > 0) or getattr(opt, 'policy_rel_drift', False)):
+                values['lambda_c'] = opt.lambda_c
+
         for k, v in values.items():
             if math.isfinite(v):    # NaN marks a monitor whose class is absent from this batch
                 sums[k] = sums.get(k, 0.0) + v
                 counts[k] = counts.get(k, 0) + 1
-        count += 1
-        if i % opt.print_frequency == 0:
+        if is_last and step_idx % opt.print_frequency == 0:
             values.update(L.diagnostics(out))
-            logger.info(f'ep {ep} iter {i}/{len(loader)} ' + ' '.join(f'{k}={v:.5g}' for k, v in values.items()))
+            logger.info(f'ep {ep} iter {step_idx}/{iters} ' + ' '.join(f'{k}={v:.5g}' for k, v in values.items()))
     return {k: v / max(counts[k], 1) for k, v in sums.items()}
 
 
@@ -196,6 +219,9 @@ def main():
     np.random.seed(opt.seed)
     torch.manual_seed(opt.seed)
     device = torch.device(f'cuda:{opt.gpu}' if torch.cuda.is_available() and opt.gpu >= 0 else 'cpu')
+    if getattr(opt, 'max_vram_gb', 0.0) > 0 and device.type == 'cuda':
+        total_gb = torch.cuda.get_device_properties(device).total_memory / (1024 ** 3)
+        torch.cuda.set_per_process_memory_fraction(min(opt.max_vram_gb / total_gb, 1.0), device)
 
     run_dir = Path('./results') / opt.experiment_name
     ckpt_dir = run_dir / 'checkpoints'
@@ -229,7 +255,9 @@ def main():
         loader = torch.utils.data.DataLoader(train_set, batch_size=opt.batch_size, shuffle=True, drop_last=True,
                                              num_workers=opt.workers, pin_memory=True, generator=loader_gen,
                                              persistent_workers=opt.workers > 0)
-    iters = min(len(loader), opt.limit_batches) if opt.limit_batches else len(loader)
+    accum = max(int(getattr(opt, 'grad_accum', 1)), 1)
+    raw_iters = min(len(loader), opt.limit_batches * accum) if opt.limit_batches else len(loader)
+    iters = max(raw_iters // accum, 1)
     warmup = round(opt.warmup_epochs * iters)
     evaluator = Evaluator(opt, opt.val_seq)
 
@@ -313,8 +341,15 @@ def main():
             if freeze_est:
                 model.Feature_net.inertial_encoder.eval()
                 model.rnn_drop_out.eval()
+            est_sched = None
+            if stage == 2 and opt.freeze_est_epochs > 0 and getattr(opt, 'est_lr_after_freeze', False):
+                if freeze_est:
+                    est_sched = 'frozen'
+                else:
+                    est_sched = ((ep - opt.freeze_est_epochs) * iters,
+                                 max((epochs - opt.freeze_est_epochs) * iters, 1), warmup)
             stats = train_epoch(model, optimizer, loader, stage, temp, perturb_cfg, device, opt,
-                                logger, ep, (ep * iters, total, warmup), ema=ema)
+                                logger, ep, (ep * iters, total, warmup), ema=ema, est_sched=est_sched)
             lrs = ' '.join(f"lr_{g['name']}={g['lr']:.2e}" for g in optimizer.param_groups)
             logger.info(f'stage {stage} epoch {ep} temp={temp:.3f} {lrs} ' + ' '.join(f'{k}={v:.5g}' for k, v in stats.items()))
             if ep == epochs - 1 and opt.perturb != 'none' and opt.bn_recalib_batches > 0:

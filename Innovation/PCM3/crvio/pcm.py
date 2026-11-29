@@ -255,7 +255,9 @@ class PredictiveCommonMotion(nn.Module):
             g_sg = g.detach()
             mu = z_hat + self._gain(g_sg) * eps
             info = {'k': k.detach(), 'pi': pi.detach(), 'nis': nis, 'ro': ro.detach(),
-                    'mu_loss': z_hat.detach() + self._gain(g) * eps.detach()}
+                    'mu_loss': z_hat.detach() + self._gain(g) * eps.detach(),
+                    'mu_gain': z_hat.detach() + self._gain(k) * eps.detach(),
+                    'mu_gate': z_hat.detach() + self._gain(pi * k.detach()) * eps.detach()}
         info['p_still'] = self.still_prob(self.H_still(self.split(mu)[2])).detach()
         inp = [mu, x_i]
         if self.complement:     # gain detached: the pose loss must not open the gate to get more image feature

@@ -33,6 +33,8 @@ def test_protocol_rejects_training_on_validation_and_untrained_policy():
     validate_checkpoint(ck, spec, False, PROTOCOL)
     validate_checkpoint(dict(ck, stage=2, opt={**ck['opt'], 'pcm_version': 5, 'use_policy': True}),
                         spec, True, PROTOCOL)
+    validate_checkpoint(dict(ck, stage=2, opt={**ck['opt'], 'pcm_version': 6, 'use_policy': True}),
+                        spec, True, PROTOCOL)
     with pytest.raises(ValueError, match='stage-2'):
         validate_checkpoint(ck, spec, True, PROTOCOL)
     bad = copy.deepcopy(ck)
@@ -59,6 +61,11 @@ def test_suite_fixes_seeds_rates_and_disables_recalibration():
     args.policy_signal = 'zero'
     for case, _, cmd in commands(args, PROTOCOL):
         assert ('--policy_signal' in cmd) == (case in ('learned', 'match25'))
+    args.extra_match = [10]
+    jobs10 = commands(args, PROTOCOL)
+    assert len(jobs10) == 10 and jobs10[-1][0] == 'match10'
+    assert '--match_usage' in jobs10[-1][2] and jobs10[-1][2][jobs10[-1][2].index('--match_usage') + 1] == '10'
+    assert '--policy_signal' in jobs10[-1][2]
 
 
 def test_data_identity_detects_changed_labels_and_frame_inventory(tmp_path):

@@ -260,7 +260,7 @@ class PCMVIO(nn.Module):
         risk = getattr(state, 'risk', None)
         need_no_visual = stage == 2 or schedule is not None
         rec = {k: [] for k in ('pose0', 'pose1', 's0', 'a', 'p', 'tau', 'z_hat', 'lv_p', 'k', 'pi', 'nis', 'mu_loss',
-                               'p_still')}
+                               'mu_gain', 'mu_gate', 'p_still')}
         for t in range(T):
             h_top = h[-1]
             elapsed = tau + self.opt.dt
@@ -300,6 +300,8 @@ class PCMVIO(nn.Module):
             rec['z_hat'].append(ib['z_hat']); rec['lv_p'].append(ib['lv_p'])
             rec['k'].append(finfo['k']); rec['pi'].append(finfo['pi']); rec['nis'].append(finfo['nis'])
             rec['mu_loss'].append(finfo['mu_loss']); rec['p_still'].append(finfo['p_still'])
+            if getattr(self.opt, 'fuse_decoupled', False):
+                rec['mu_gain'].append(finfo['mu_gain']); rec['mu_gate'].append(finfo['mu_gate'])
 
         out = {k: torch.stack(v, 1) for k, v in rec.items() if len(v)}
         # shared readouts of both sides (grounding, calibration), of the fused code with detached heads (fusion loss),
@@ -307,6 +309,9 @@ class PCMVIO(nn.Module):
         out['ro_v'] = self.PCM_net.readout(vb_all['z'])
         out['ro_p'] = self.PCM_net.readout(out['z_hat'])
         out['ro_mu'] = self.PCM_net.readout(out['mu_loss'], detach_params=True)
+        if getattr(self.opt, 'fuse_decoupled', False):
+            out['ro_mu_gain'] = self.PCM_net.readout(out['mu_gain'], detach_params=True)
+            out['ro_mu_gate'] = self.PCM_net.readout(out['mu_gate'], detach_params=True)
         if self.training and any(p.requires_grad for p in self.PCM_net.parameters()):
             if getattr(self.opt, 'clean_ema_stats', False) and q_v is not None:
                 v_ok = q_v >= 1.0
@@ -436,15 +441,15 @@ PCM12_SNAPSHOT = '/root/VIO/snapshot_pcm12_20261111'     # PCM v1 / v2: presets 
 
 
 def build_model(opt):
-    """Build PCMVIO from PCM v3, v4 or v5 options."""
+    """Build PCMVIO from PCM v3..v6 options."""
     fusion = getattr(opt, 'fusion', None)
     if fusion != 'pcm':
         raise ValueError(f"preset {getattr(opt, 'preset', '?')} (fusion={fusion}) is an older design that this code no "
                          f"longer serves; evaluate its checkpoints with the frozen snapshot: cd {LEGACY_SNAPSHOT} && "
                          f"python test_crvio.py --ckpt <checkpoint> ...")
     version = getattr(opt, 'pcm_version', None)
-    if version not in (3, 4, 5):
+    if version not in (3, 4, 5, 6):
         raise ValueError(f"preset {getattr(opt, 'preset', '?')} is PCM v1 / v2 (pcm_version={version}); this code builds "
-                         f"PCM v3/v4/v5 only. Evaluate old PCM / PCMC checkpoints with the snapshot: cd {PCM12_SNAPSHOT} && "
+                         f"PCM v3..v6 only. Evaluate old PCM / PCMC checkpoints with the snapshot: cd {PCM12_SNAPSHOT} && "
                          f"python test_crvio.py --ckpt <checkpoint> ...")
     return PCMVIO(opt)

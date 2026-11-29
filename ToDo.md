@@ -30,7 +30,22 @@
 
 ---
 
-## 3. 后续论文定稿实验（待主方案锁死后执行）
+## 3. 已完成：`PCM6` 两阶段完整训练与评测（GPU 2，11GB 显存限额，seed 0）
+
+- [x] 实现 `--preset PCM6`（`pcm_version=6`）并同步本地与服务器通过单元测试：
+  1. **D1 解耦版（`--fuse_decoupled true`）**：`L_gain`（仅在正常+无纹理帧上训练 `alpha, beta`）与 `L_gate`（在正常+运动冻结帧上按轮次均衡训练 `a, c`，`k` detach），封死压低全局 `k_trans` 的优化捷径；
+  2. **二阶段 `freeze_est_epochs` 余弦学习率修复（`--est_lr_after_freeze true`）**：估计器在第 10 轮解冻时从峰值 `lr_est=1e-5` 重新开始 1 轮预热 + 余弦退火（冻结期 `lr_est=0`）；
+  3. **确定性阈值 `match10` 评测支持（`--extra-match 10`）**：`test_crvio.py` 对 `<20%` 目标加密二分至 12 步，`benchmark.py` 支持 `--extra-match 10` 直接对比 `rand10`；
+  4. **显存控制（`--batch_size 16 --grad_accum 2 --max_vram_gb 10.2`）**：等价有效 batch=32（486 步/轮），实测 `8,268 MiB < 11 GB`。
+- [x] 完成 `pcm6_ground_s1_gpu2_s0` 与 `pcm6_ground_s2_gpu2_s0` 全套训练、主矩阵（含 `match10`）、`s0=0` 消融、间隔统计与机制诊断，归档至 [Result.md](Result.md) 第 12 节：
+  - **达标项**：一阶段 `pi_trans_frozen=0.275 ≤ 0.30`、`gain_ratio_frozen=0.425 ≤ 0.50`、正常帧 `k_trans=0.701` 不坍缩；二阶段 `spearman_s0_pose0_err=0.333`，遮挡 `m3_occlusion01` `full/learned/match25` 全面压至 **`13.82% / 13.75% / 13.80%`**，`m2_street2 match25=3.50%`、`m2_tree VAL=9.06%`、4 序列总 `full=9.12%` 均创最佳；同主干下 `match25 (8.73%)` 胜 `rand25 (10.24%)` **`-1.50%`**、`match10 (12.55%)` 胜 `rand10 (12.65%)`，且 `learned/match25` 双双全面战胜 `s0=0`。
+  - **待权衡项（`PCM5` vs `PCM6` 选型）**：`PCM6` 在 `m2_building2` 上因无视觉基线 `rand0` 偏高（`22.61%` vs `PCM5 9.33%`，与 `g_trans` 升高及微批 `bs=16` 下 `inertial_encoder` `BatchNorm1d` 统计差异有关）拉高了 3 序列主表均值（`8.73%` vs `PCM5 6.99%`）。下一步可二选一：
+    1. **直接复用 `PCM4_S1` 主干 + `PCM6` 二阶段改进（`--est_lr_after_freeze true` + `match10`）**：跑 1 次 40 轮二阶段（约 3.5h），检验在不改动一阶段正常序列主干的前提下能否把 `PCM5 (fe=10)` 的 `match25 6.99%` 进一步压至 `~6.5%`；
+    2. **在空闲大显存卡上用原生 `bs=32` 复验 `PCM6`**（排除 `bs=16` `BatchNorm1d` 影响），或直接锁定 `PCM5`/`PCM6` 进入多随机种子与测速定稿。
+
+---
+
+## 4. 后续论文定稿实验（待主方案锁死后执行）
 
 - [ ] 地面多随机种子复验（`seed 1, seed 2` 完整 `Stage 1 + Stage 2`）
 - [ ] 实测计算开销与真实推理延迟（`tools/profile_cost.py`）
