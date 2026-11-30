@@ -128,7 +128,7 @@ def test_v3_checkpoint_options_load_and_older_designs_are_refused():
 
 
 def test_presets_keep_the_recipe_and_drop_the_v2_options():
-    assert sorted(PRESETS) == ['PCM3', 'PCM4', 'PCM5', 'PCM6', 'PCM6v2'] and build_parser().get_default('preset') == 'PCM3'
+    assert sorted(PRESETS) == ['PCM3', 'PCM4', 'PCM5', 'PCM6', 'PCM6v2', 'PCM6v3'] and build_parser().get_default('preset') == 'PCM3'
     a = vars(apply_preset(build_parser().parse_args([])))
     assert a['preset'] == 'PCM3' and a['pcm_version'] == 3 and a['lambda_fuse'] == 0.05 and a['pcm_complement']
     assert a['pcm_gate'] and a['pcm_tau_max'] == 9.0
@@ -1421,3 +1421,79 @@ def test_pcm6v2_gate_floor_keeps_clean_gate_high_and_closes_frozen_gate():
     pi_frozen = float(inf['pi'][n:, 1].mean())
     assert float(a_val[1]) >= 2.5 - 1e-6
     assert 0.72 < k_clean < 0.88 and pi_clean > 0.80 and pi_frozen < 0.30, (k_clean, pi_clean, pi_frozen)
+
+
+# ------------------------------------------------------------------ PCM v6v3 causal s0 normalization
+def test_pcm6v3_causal_s0_norm_invariants(exact, tmp_path):
+    model = make_model('PCM6v3', '--stage', '2').eval()
+    opt = model.opt
+    assert opt.policy_s0_norm == 'causal_ema' and opt.gate_a_min == pytest.approx(2.5)
+    assert isinstance(model.Policy_net.net[0], torch.nn.Linear)
+
+    # 1. PCM6v2 stage-1 checkpoint loads cleanly into PCM6v3 stage 2 (reinitializes Policy_net only).
+    s1_model = make_model('PCM6v2')
+    s1_path = tmp_path / 'pcm6v2_stage1.pth'
+    torch.save({'model': s1_model.state_dict(), 'opt': vars(s1_model.opt), 'stage': 1}, s1_path)
+    ck = torch.load(s1_path, map_location=DEVICE, weights_only=True)
+    assert load_pretrained_model(model, ck['model']) == ['Policy_net']
+
+    # 2. Constant platform offset invariance & strict causality (< t only).
+    torch.manual_seed(11)
+    seq_len = 12
+    s0_seq = torch.randn(B, seq_len, 6) - 4.0
+    offset = torch.tensor([2.0, 2.0, 2.0, -1.5, -1.5, -1.5])
+    def run_norm(seq):
+        m, v, n = None, None, None
+        outs = []
+        for t in range(seq.shape[1]):
+            z, m, v, n = model._causal_s0_norm(seq[:, t], m, v, n, update=True)
+            outs.append(z)
+        return torch.stack(outs, dim=1)
+
+    z_base = run_norm(s0_seq)
+    z_shift = run_norm(s0_seq + offset)
+    assert float(z_base[:, 0].abs().max()) == 0.0
+    assert float(z_shift[:, 0].abs().max()) == 0.0
+    assert torch.allclose(z_base[:, 1:], z_shift[:, 1:], atol=1e-10)
+
+    s0_future = s0_seq.clone()
+    s0_future[:, 5] += 10.0
+    z_future = run_norm(s0_future)
+    assert torch.equal(z_base[:, :5], z_future[:, :5])
+
+    # 3. Clean policy_signal='zero' ablation: zero s0 slots leave motion & p_still slots bit-identical.
+    imgs, imus, mask, _, _ = make_batch(t=1)
+    win = model.imu_windows(imus, mask, 1)[:, 0]
+    st = model.init_state(B, DEVICE)
+    fi = model.encode_imu(win.unsqueeze(1))[:, 0]
+    ib = model._inertial_branch(fi, st.h[-1], st.tau + opt.dt)
+    _, inertial = model._fuse(ib)
+    s0_val = torch.randn(B, 6)
+    captured = []
+    with torch.no_grad(), model.Policy_net.net[0].register_forward_pre_hook(
+            lambda m, args: captured.append(args[0].clone())):
+        model._risk_step(ib, s0_val, inertial['p_still'], st.risk)
+        opt.policy_signal = 'zero'
+        model._risk_step(ib, s0_val, inertial['p_still'], st.risk)
+        opt.policy_signal = 'full'
+    assert torch.count_nonzero(captured[1][..., :6]) == 0
+    assert torch.equal(captured[0][..., 6:], captured[1][..., 6:])
+
+    # 4. Exact train-vs-inference replay agreement AND chunked inference state carry.
+    imgs, imus, mask, _, _ = make_batch(b=2, t=T)
+    torch.manual_seed(7)
+    out2 = model.forward_train(imgs, imus, mask, stage=2, temp=1.0)
+    a = out2['a'][..., 0]
+    train_infer_agreement(model, imgs, imus, mask, out2, a)
+
+    rule = {'kind': 'threshold', 'value': 0.5}
+    whole, st_whole = model.forward_infer(imgs, imus, mask, rule=rule)
+    first, st1 = model.forward_infer(imgs[:, :4], imus[:, :31], mask[:, :31], rule=rule)
+    second, st2 = model.forward_infer(imgs[:, 3:], imus[:, 30:], mask[:, 30:], state=st1, is_first=False, rule=rule)
+    assert torch.allclose(whole['pose'], torch.cat([first['pose'], second['pose']], 1), atol=1e-10)
+    assert torch.allclose(whole['a'], torch.cat([first['a'], second['a']], 1), atol=1e-10)
+    assert torch.allclose(whole['p'], torch.cat([first['p'], second['p']], 1), atol=1e-10)
+    assert torch.allclose(st_whole.s0_mean, st2.s0_mean, atol=1e-10)
+    assert torch.allclose(st_whole.s0_var, st2.s0_var, atol=1e-10)
+    assert torch.equal(st_whole.s0_n, st2.s0_n)
+    assert int(st2.s0_n[0].item()) == T - 1

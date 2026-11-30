@@ -41,6 +41,9 @@ class RiskBucketState(NamedTuple):
     c: torch.Tensor
     tau: torch.Tensor
     risk: torch.Tensor  # (B, 1) accumulated risk after the last decision
+    s0_mean: Optional[torch.Tensor] = None  # (B, 6) causal EMA mean of s0
+    s0_var: Optional[torch.Tensor] = None   # (B, 6) causal EMA variance of s0
+    s0_n: Optional[torch.Tensor] = None     # (B, 1) count of prior valid s0 updates
 
 
 def select_state(a, cand0, cand1):
@@ -72,7 +75,7 @@ class CallPolicy(nn.Module):
 class RiskBucketPolicy(nn.Module):
     """Accumulate positive risk until the visual-call policy resets the bucket."""
 
-    def __init__(self, input_mode, r_min, alpha_init):
+    def __init__(self, input_mode, r_min, alpha_init, use_layernorm=True):
         super().__init__()
         self.use_motion = input_mode == 's0_motion'
         self.r_min = r_min
@@ -81,7 +84,9 @@ class RiskBucketPolicy(nn.Module):
         if not math.isfinite(alpha_init) or alpha_init <= 0:
             raise ValueError('--risk_alpha_init must be finite and positive')
         in_dim = 9 if self.use_motion else 7
-        self.net = nn.Sequential(nn.LayerNorm(in_dim), nn.Linear(in_dim, 32), nn.LeakyReLU(0.1), nn.Linear(32, 1))
+        layers = [nn.LayerNorm(in_dim)] if use_layernorm else []
+        layers.extend([nn.Linear(in_dim, 32), nn.LeakyReLU(0.1), nn.Linear(32, 1)])
+        self.net = nn.Sequential(*layers)
         nn.init.normal_(self.net[-1].weight, std=0.01)
         nn.init.constant_(self.net[-1].bias, _inv_softplus(max(0.25 - r_min, 1e-6)))
         self.alpha_raw = nn.Parameter(torch.tensor(_inv_softplus(alpha_init) if alpha_init < 20 else alpha_init))
@@ -135,7 +140,9 @@ class PCMVIO(nn.Module):
             nn.init.constant_(self.U_pose0[-1].bias, math.log(8.0 / 6.0))   # bounded_logvar(-8, 6) = 0
         self.PCM_net.reset_heads()
         if risk_policy:
-            self.Policy_net = RiskBucketPolicy(opt.policy_input_mode, opt.risk_r_min, opt.risk_alpha_init)
+            use_ln = getattr(opt, 'policy_s0_norm', 'none') == 'none'
+            self.Policy_net = RiskBucketPolicy(opt.policy_input_mode, opt.risk_r_min, opt.risk_alpha_init,
+                                               use_layernorm=use_ln)
 
     # ------------------------------------------------------------------ encoders
     def encode_visual_pair(self, pair):
@@ -218,6 +225,31 @@ class PCMVIO(nn.Module):
             z_hat, h_top = z_hat.detach(), h_top.detach()
         return self.Policy_net(z_hat, h_top, signal, self._tau_feature(elapsed.clamp(max=self._tau_cap())))
 
+    def _use_causal_s0_norm(self):
+        return isinstance(self.Policy_net, RiskBucketPolicy) and getattr(self.opt, 'policy_s0_norm', 'none') == 'causal_ema'
+
+    def _causal_s0_norm(self, s0, s0_mean, s0_var, s0_n, update=True):
+        """Online causal Welford-EMA z-score of s0: uses strictly prior stats (< t) to remove platform/sequence offset."""
+        x = s0.detach()
+        B, D = x.shape
+        if s0_mean is None or s0_var is None or s0_n is None:
+            s0_mean = x.new_zeros(B, D)
+            s0_var = x.new_zeros(B, D)
+            s0_n = x.new_zeros(B, 1)
+        std_floor = float(getattr(self.opt, 'policy_s0_std_floor', 0.20))
+        clip = float(getattr(self.opt, 'policy_s0_clip', 3.0))
+        alpha = float(getattr(self.opt, 'policy_s0_ema_alpha', 0.02))
+        std = torch.sqrt(s0_var.clamp_min(0.0) + std_floor * std_floor)
+        s0_norm = torch.where(s0_n > 0.5, ((x - s0_mean) / std).clamp(-clip, clip), torch.zeros_like(x))
+        if not update:
+            return s0_norm, s0_mean, s0_var, s0_n
+        n_next = s0_n + 1.0
+        w = torch.maximum(torch.full_like(n_next, alpha), 1.0 / n_next)
+        diff = x - s0_mean
+        mean_next = s0_mean + w * diff
+        var_next = (1.0 - w) * (s0_var + w * diff * diff)
+        return s0_norm, mean_next, var_next, n_next
+
     def _risk_step(self, ib, s0, p_still, risk):
         with torch.no_grad():
             signal = self._policy_signal(ib, s0)
@@ -236,6 +268,9 @@ class PCMVIO(nn.Module):
         zeros = torch.zeros(2, B, H, device=device)
         tau = zeros.new_zeros(B, 1)
         if isinstance(self.Policy_net, RiskBucketPolicy):
+            if self._use_causal_s0_norm():
+                return RiskBucketState(zeros, zeros.clone(), tau, torch.zeros_like(tau),
+                                       zeros.new_zeros(B, 6), zeros.new_zeros(B, 6), zeros.new_zeros(B, 1))
             return RiskBucketState(zeros, zeros.clone(), tau, torch.zeros_like(tau))
         return VIOState(zeros, zeros.clone(), tau)
 
@@ -258,6 +293,9 @@ class PCMVIO(nn.Module):
         state = self.init_state(B, imgs.device)
         h, c, tau = state[:3]
         risk = getattr(state, 'risk', None)
+        s0_mean = getattr(state, 's0_mean', None)
+        s0_var = getattr(state, 's0_var', None)
+        s0_n = getattr(state, 's0_n', None)
         need_no_visual = stage == 2 or schedule is not None
         rec = {k: [] for k in ('pose0', 'pose1', 's0', 'a', 'p', 'tau', 'z_hat', 'lv_p', 'k', 'pi', 'nis', 'mu_loss',
                                'mu_gain', 'mu_gate', 'p_still')}
@@ -280,7 +318,10 @@ class PCMVIO(nn.Module):
                 if risk is None:
                     logits = self._policy_logits(ib, h_top, elapsed, s0=s0)
                 else:
-                    logits, risk_now = self._risk_step(ib, s0, info0['p_still'], risk)
+                    s0_pol = s0
+                    if self._use_causal_s0_norm() and s0 is not None:
+                        s0_pol, s0_mean, s0_var, s0_n = self._causal_s0_norm(s0, s0_mean, s0_var, s0_n, update=True)
+                    logits, risk_now = self._risk_step(ib, s0_pol, info0['p_still'], risk)
                 a = F.gumbel_softmax(logits, tau=temp, hard=True, dim=-1)[:, :1]
                 if risk is not None:
                     risk = (1.0 - a) * risk_now
@@ -335,7 +376,8 @@ class PCMVIO(nn.Module):
         return (torch.rand_like(p) < p).float()     # same law as the baseline's hard Gumbel test
 
     @torch.no_grad()
-    def inference_step(self, image_prev, image_now, imu_window, state, force_visual=None, rule=None, policy_fn=None):
+    def inference_step(self, image_prev, image_now, imu_window, state, force_visual=None, rule=None, policy_fn=None,
+                       update_s0_stats: bool = True):
         """One interval. The visual encoder runs only for samples with a_t = 1.
         image_*: (B, C, H, W); imu_window: (B, 11, 7); `state` is never modified in place."""
         rule = rule or {'kind': 'sample'}
@@ -357,11 +399,18 @@ class PCMVIO(nn.Module):
                 s0 = self._pose0_logvar(h0[-1], ib['x'])
 
         risk_now = None
+        s0_mean = getattr(state, 's0_mean', None)
+        s0_var = getattr(state, 's0_var', None)
+        s0_n = getattr(state, 's0_n', None)
         if isinstance(self.Policy_net, RiskBucketPolicy):
             risk = getattr(state, 'risk', None)
             if risk is None:
                 risk = torch.zeros_like(tau)
-            logits, risk_now = self._risk_step(ib, s0, info0['p_still'], risk)
+            s0_pol = s0
+            if self._use_causal_s0_norm() and s0 is not None:
+                s0_pol, s0_mean, s0_var, s0_n = self._causal_s0_norm(
+                    s0, s0_mean, s0_var, s0_n, update=update_s0_stats)
+            logits, risk_now = self._risk_step(ib, s0_pol, info0['p_still'], risk)
 
         if force_visual is not None:
             a, p = force_visual, None
@@ -397,6 +446,8 @@ class PCMVIO(nn.Module):
         keep = 1.0 - a
         if risk_now is None:
             new_state = VIOState(h_new, c_new, keep * elapsed)
+        elif self._use_causal_s0_norm():
+            new_state = RiskBucketState(h_new, c_new, keep * elapsed, keep * risk_now, s0_mean, s0_var, s0_n)
         else:
             new_state = RiskBucketState(h_new, c_new, keep * elapsed, keep * risk_now)
         info = {'a': a, 'p': p, 'pose0': pose0, 's0': s0, 'elapsed': elapsed, 'pcm': diag}
@@ -420,7 +471,8 @@ class PCMVIO(nn.Module):
             elif schedule is not None:
                 force = schedule[:, t:t + 1]
             pose, state, info = self.inference_step(imgs[:, t], imgs[:, t + 1], windows[:, t], state,
-                                                    force_visual=force, rule=rule, policy_fn=policy_fn)
+                                                    force_visual=force, rule=rule, policy_fn=policy_fn,
+                                                    update_s0_stats=not (t == 0 and is_first))
             rec['pose'].append(pose)
             if info['pose0'] is not None:
                 rec['pose0'].append(info['pose0'])

@@ -1,0 +1,146 @@
+{
+  "results/pcm6v3_ground_s2_l4_s0_benchmark_learned/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 405,
+    "gap1_pct": 9.158415841584159,
+    "max_gap": 11
+  },
+  "results/pcm6v3_ground_s2_l4_s0_benchmark_learned/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 562,
+    "gap1_pct": 8.9126559714795,
+    "max_gap": 11
+  },
+  "results/pcm6v3_ground_s2_l4_s0_benchmark_learned/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 658,
+    "gap1_pct": 8.82800608828006,
+    "max_gap": 7
+  },
+  "results/pcm6v3_ground_s2_l4_s0_benchmark_learned/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 683,
+    "gap1_pct": 6.89149560117302,
+    "max_gap": 13
+  },
+  "results/pcm6v3_ground_s2_l4_s0_benchmark_match25/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 313,
+    "gap1_pct": 0.3205128205128205,
+    "max_gap": 11
+  },
+  "results/pcm6v3_ground_s2_l4_s0_benchmark_match25/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 463,
+    "gap1_pct": 0.4329004329004329,
+    "max_gap": 20
+  },
+  "results/pcm6v3_ground_s2_l4_s0_benchmark_match25/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 542,
+    "gap1_pct": 0.0,
+    "max_gap": 10
+  },
+  "results/pcm6v3_ground_s2_l4_s0_benchmark_match25/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 560,
+    "gap1_pct": 0.17889087656529518,
+    "max_gap": 23
+  },
+  "results/pcm6v3_ground_s2_l4_s0_benchmark_match10/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 123,
+    "gap1_pct": 0.0,
+    "max_gap": 28
+  },
+  "results/pcm6v3_ground_s2_l4_s0_benchmark_match10/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 183,
+    "gap1_pct": 0.0,
+    "max_gap": 46
+  },
+  "results/pcm6v3_ground_s2_l4_s0_benchmark_match10/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 216,
+    "gap1_pct": 0.0,
+    "max_gap": 14
+  },
+  "results/pcm6v3_ground_s2_l4_s0_benchmark_match10/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 223,
+    "gap1_pct": 0.0,
+    "max_gap": 57
+  },
+  "results/pcm6v3_ground_s2_l4_s0_zero_benchmark_learned/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 373,
+    "gap1_pct": 5.913978494623656,
+    "max_gap": 11
+  },
+  "results/pcm6v3_ground_s2_l4_s0_zero_benchmark_learned/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 532,
+    "gap1_pct": 9.227871939736348,
+    "max_gap": 9
+  },
+  "results/pcm6v3_ground_s2_l4_s0_zero_benchmark_learned/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 615,
+    "gap1_pct": 7.81758957654723,
+    "max_gap": 7
+  },
+  "results/pcm6v3_ground_s2_l4_s0_zero_benchmark_learned/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 636,
+    "gap1_pct": 5.511811023622047,
+    "max_gap": 13
+  },
+  "results/pcm6v3_ground_s2_l4_s0_zero_benchmark_match25/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 335,
+    "gap1_pct": 0.0,
+    "max_gap": 8
+  },
+  "results/pcm6v3_ground_s2_l4_s0_zero_benchmark_match25/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 504,
+    "gap1_pct": 0.0,
+    "max_gap": 15
+  },
+  "results/pcm6v3_ground_s2_l4_s0_zero_benchmark_match25/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 568,
+    "gap1_pct": 0.0,
+    "max_gap": 9
+  },
+  "results/pcm6v3_ground_s2_l4_s0_zero_benchmark_match25/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 591,
+    "gap1_pct": 0.0,
+    "max_gap": 18
+  },
+  "results/pcm6v3_ground_s2_l4_s0_zero_benchmark_match10/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 124,
+    "gap1_pct": 0.0,
+    "max_gap": 22
+  },
+  "results/pcm6v3_ground_s2_l4_s0_zero_benchmark_match10/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 192,
+    "gap1_pct": 0.0,
+    "max_gap": 43
+  },
+  "results/pcm6v3_ground_s2_l4_s0_zero_benchmark_match10/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 218,
+    "gap1_pct": 0.0,
+    "max_gap": 12
+  },
+  "results/pcm6v3_ground_s2_l4_s0_zero_benchmark_match10/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 228,
+    "gap1_pct": 0.0,
+    "max_gap": 47
+  }
+}

@@ -61,6 +61,13 @@ PRESETS['PCM6v2'] = dict(
     gate_a_min=2.5,
     gate_clean_only_weight=0.25,
 )
+PRESETS['PCM6v3'] = dict(
+    PRESETS['PCM6v2'],
+    policy_s0_norm='causal_ema',
+    policy_s0_ema_alpha=0.02,
+    policy_s0_std_floor=0.20,
+    policy_s0_clip=3.0,
+)
 
 # Values for option keys that a checkpoint's opt may lack: test_crvio.py and tools/pcm_diag.py build the model from
 # ckpt['opt']. Earlier v3 checkpoints lack the v4 switches below, so defaulting them to the exact v3 behaviour keeps
@@ -77,6 +84,10 @@ CKPT_DEFAULTS = dict(
     policy_input_mode='s0_motion',
     risk_r_min=0.025,
     risk_alpha_init=4.0,
+    policy_s0_norm='none',
+    policy_s0_ema_alpha=0.02,
+    policy_s0_std_floor=0.20,
+    policy_s0_clip=3.0,
     policy_rel_drift=False,
     lambda_win_drift=1.0,
     policy_dist_floor=0.05,
@@ -178,6 +189,14 @@ def build_parser():
                    help='risk bucket input: s0 and stillness, with optional prior motion magnitudes')
     p.add_argument('--risk_r_min', type=float, default=0.025, help='minimum risk accumulated per interval')
     p.add_argument('--risk_alpha_init', type=float, default=4.0, help='initial slope of the risk bucket call logit')
+    p.add_argument('--policy_s0_norm', choices=['none', 'causal_ema'], default=None,
+                   help='normalize s0 for RiskBucketPolicy; causal_ema removes per-sequence/platform baseline shift online')
+    p.add_argument('--policy_s0_ema_alpha', type=float, default=None,
+                   help='steady-state EMA rate for causal_ema s0 normalization')
+    p.add_argument('--policy_s0_std_floor', type=float, default=None,
+                   help='minimum std floor for causal_ema s0 z-score')
+    p.add_argument('--policy_s0_clip', type=float, default=None,
+                   help='symmetric clamp bound for normalized s0')
     p.add_argument('--policy_signal', default='full', choices=['full', 'zero'],
                    help='full: the policy reads the prior log variances; zero: ablation without them')
     p.add_argument('--policy_detach_features', type=str2bool, default=True,
@@ -320,6 +339,12 @@ def apply_preset(opt):
         raise ValueError('--gate_a_min must be finite and non-negative')
     if not math.isfinite(opt.gate_clean_only_weight) or opt.gate_clean_only_weight <= 0:
         raise ValueError('--gate_clean_only_weight must be finite and positive')
+    if not math.isfinite(opt.policy_s0_ema_alpha) or not 0.0 < opt.policy_s0_ema_alpha <= 1.0:
+        raise ValueError('--policy_s0_ema_alpha must be finite and in (0, 1]')
+    if not math.isfinite(opt.policy_s0_std_floor) or opt.policy_s0_std_floor <= 0:
+        raise ValueError('--policy_s0_std_floor must be finite and positive')
+    if not math.isfinite(opt.policy_s0_clip) or opt.policy_s0_clip <= 0:
+        raise ValueError('--policy_s0_clip must be finite and positive')
     return opt
 
 

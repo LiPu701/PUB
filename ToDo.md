@@ -58,7 +58,17 @@
 
 ---
 
-## 5. 后续论文定稿实验（待主方案锁死后执行）
+## 5. 已完成：`PCM6v3` 二阶段——因果在线 `s0` 归一化与去 `LayerNorm`（`pcm6v3_ground_s2_l4_s0`，seed 0）
+
+- [x] 实现 `--preset PCM6v3`（`policy_s0_norm='causal_ema'`, `alpha=0.02`, `std_floor=0.20`, `clip=3.0` + 去掉 `RiskBucketPolicy` 跨异构特征 `LayerNorm(9)`）并通过本地与 `gpu-ly` 85 项单元测试；
+- [x] 复用 `pcm6v2_ground_s1_l4_s0/checkpoints/stage1_last.pth` 在 GCP L4 跑完 40 轮二阶段、在 `gpu-ly` GPU 3 完成全套主矩阵 + `s0=0` 消融 + `call_gaps` + `diag`，归档至 [Result.md](Result.md) 第 14 节：
+  - **跨平台对齐达成**：`match25(s0)` 各序列用量由 `PCM6v2` 的 `20.7%/22.9%/49.2%/53.5%` 收敛至 **`19.9%/25.5%/24.3%/25.4%`**；`match10(s0)` 达 **`9.00% @ 9.19%`**（双赢 `rand10 9.96%` 与 `s0=0 9.09%`）。
+  - **重要发现**：去掉跨特征 `LayerNorm(9)` 后，不依赖高噪 `s0` 的纯“PCM 先验运动+静止风险桶”`match25(s0=0)` 刷出 **`6.63% @ 24.89%`**（4 序列 **`8.87%`**，`gap1=0.0%`，胜 `interval4 7.09%` `-0.46%`、胜 `rand25 8.44%` **`-1.81%`**），而 `match25(s0)` 为 `7.68% @ 23.22%`。
+  - **待决策**：锁定基于干净 PCM 先验（`motion + p_still`）或 `PCM6v3` 主方案进入第 6 节多随机种子复验与推理耗时测速（`profile_cost.py`）。
+
+---
+
+## 6. 后续论文定稿实验（待主方案锁死后执行）
 
 - [ ] 地面多随机种子复验（`seed 1, seed 2` 完整 `Stage 1 + Stage 2`）
 - [ ] 实测计算开销与真实推理延迟（`tools/profile_cost.py`）
