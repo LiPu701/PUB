@@ -148,8 +148,9 @@ def pcm_terms(out, gt, q_v, blank, opt, frozen=None, pose_ref=None, q_i=None):
         gain_rot = _balanced_bucket_mean(((rg - y_rot) ** 2).mean(-1), (m_other, textureless))
         gain_trans = _balanced_bucket_mean(((tg - y_trans) ** 2).mean(-1), (m_other, textureless))
         gw = getattr(opt, 'gate_frozen_weight', 2.0)
-        gate_rot = _decoupled_gate_mean(((rp_g - y_rot) ** 2).mean(-1), m_other, shut[..., 0], gw)
-        gate_trans = _decoupled_gate_mean(((tp_g - y_trans) ** 2).mean(-1), m_other, shut[..., 1], gw)
+        gcw = getattr(opt, 'gate_clean_only_weight', 0.05)
+        gate_rot = _decoupled_gate_mean(((rp_g - y_rot) ** 2).mean(-1), m_other, shut[..., 0], gw, gcw)
+        gate_trans = _decoupled_gate_mean(((tp_g - y_trans) ** 2).mean(-1), m_other, shut[..., 1], gw, gcw)
         fuse = 0.5 * (wr + wt) * (0.5 * (gain_rot + gain_trans) + 0.5 * (gate_rot + gate_trans))
     elif getattr(opt, 'fuse_balanced', False):
         e_rot = ((rm - y_rot) ** 2).mean(-1)

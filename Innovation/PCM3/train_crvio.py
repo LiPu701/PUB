@@ -193,6 +193,10 @@ def train_epoch(model, optimizer, loader, stage, temp, perturb_cfg, device, opt,
             if opt.grad_clip > 0:   # the norm before clipping
                 values['gnorm'] = float(torch.nn.utils.clip_grad_norm_(model.parameters(), opt.grad_clip))
             optimizer.step()
+            gate_a_min = getattr(opt, 'gate_a_min', 0.0)
+            if gate_a_min > 0 and hasattr(model, 'PCM_net') and model.PCM_net.gate:
+                with torch.no_grad():
+                    model.PCM_net.gate_a.clamp_(min=gate_a_min / model.PCM_net.PARAM_SCALE)
             if ema is not None:
                 ema.update(model)
             if stage == 2 and opt.target_usage > 0 and p_n > 0:

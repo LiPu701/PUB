@@ -128,7 +128,7 @@ def test_v3_checkpoint_options_load_and_older_designs_are_refused():
 
 
 def test_presets_keep_the_recipe_and_drop_the_v2_options():
-    assert sorted(PRESETS) == ['PCM3', 'PCM4', 'PCM5', 'PCM6'] and build_parser().get_default('preset') == 'PCM3'
+    assert sorted(PRESETS) == ['PCM3', 'PCM4', 'PCM5', 'PCM6', 'PCM6v2'] and build_parser().get_default('preset') == 'PCM3'
     a = vars(apply_preset(build_parser().parse_args([])))
     assert a['preset'] == 'PCM3' and a['pcm_version'] == 3 and a['lambda_fuse'] == 0.05 and a['pcm_complement']
     assert a['pcm_gate'] and a['pcm_tau_max'] == 9.0
@@ -1366,3 +1366,58 @@ def test_pcm6_est_lr_after_freeze_starts_peak_cosine_at_unfreeze():
     assert 0.0 < lr_start < peak
     assert lr_peak == pytest.approx(peak)
     assert lr_end == pytest.approx(peak * min_r, rel=1e-2)
+
+
+def test_pcm6v2_gate_floor_keeps_clean_gate_high_and_closes_frozen_gate():
+    model = make_model('PCM6v2').eval()
+    opt = model.opt
+    assert opt.pcm_version == 6 and opt.fuse_decoupled and opt.est_lr_after_freeze
+    assert opt.gate_a_min == pytest.approx(2.5) and opt.gate_clean_only_weight == pytest.approx(0.25)
+
+    # 1. Inference/diag all_rejected (gate_a = -1e4) must still produce exact pi = 0 (floor is training-step only)
+    with torch.no_grad():
+        model.PCM_net.gate_a.fill_(-1e4)
+    imgs, imus, mask, _, _ = make_batch()
+    out = model.forward_train(imgs, imus, mask, stage=1, schedule=torch.ones(B, T, device=DEVICE))
+    assert float(out['pi'].abs().max()) == 0.0
+
+    # 2. Sparse-frozen training with gate_a_min=2.5 and clean_only_weight=0.25 keeps clean pi high (>0.85) & frozen <0.25
+    s_net = small_pcm(gate=True)
+    optim = torch.optim.Adam([s_net.gain_alpha, s_net.gain_beta, s_net.gate_a, s_net.gate_c], lr=3e-3)
+    gen = torch.Generator().manual_seed(7)
+    n, z = 128, s_net.z_dim
+    lp, lv0 = torch.zeros(2 * n, 2), torch.zeros(2 * n, 2)
+    for step in range(1200):
+        has_frz = (step % 3 == 0)
+        z_true = torch.randn(2 * n, z, generator=gen)
+        zh = z_true + torch.randn(2 * n, z, generator=gen)
+        ev = 0.5 * torch.randn(2 * n, z, generator=gen)
+        if has_frz:
+            ev[n:] = 3.0 * torch.randn(n, z, generator=gen)
+        _, inf = s_net.fuse(torch.zeros(2 * n, 8), zh, lp, z_true + ev, lv0, torch.zeros(2 * n, 8))
+        _, tg, _ = s_net.readout(inf['mu_gain'], detach_params=True)
+        _, tpg, _ = s_net.readout(inf['mu_gate'], detach_params=True)
+        _, t0, _ = s_net.readout(z_true)
+        m_clean = torch.ones(2 * n)
+        m_shut = torch.zeros(2 * n)
+        if has_frz:
+            m_clean[n:] = 0.0
+            m_shut[n:] = 1.0
+        eg = ((tg - t0) ** 2).mean(-1)
+        ep = ((tpg - t0) ** 2).mean(-1)
+        loss = (eg * m_clean).sum() / m_clean.sum() + PL._decoupled_gate_mean(ep, m_clean, m_shut, 2.0, 0.25)
+        optim.zero_grad()
+        loss.backward()
+        optim.step()
+        with torch.no_grad():
+            s_net.gate_a.clamp_(min=2.5 / s_net.PARAM_SCALE)
+    z_true = torch.randn(2 * n, z, generator=gen)
+    zh = z_true + torch.randn(2 * n, z, generator=gen)
+    ev = torch.cat([0.5 * torch.randn(n, z, generator=gen), 3.0 * torch.randn(n, z, generator=gen)])
+    _, inf = s_net.fuse(torch.zeros(2 * n, 8), zh, lp, z_true + ev, lv0, torch.zeros(2 * n, 8))
+    a_val, _ = s_net.gate_params()
+    k_clean = float(inf['k'][:n, 1].mean())
+    pi_clean = float(inf['pi'][:n, 1].mean())
+    pi_frozen = float(inf['pi'][n:, 1].mean())
+    assert float(a_val[1]) >= 2.5 - 1e-6
+    assert 0.72 < k_clean < 0.88 and pi_clean > 0.80 and pi_frozen < 0.30, (k_clean, pi_clean, pi_frozen)

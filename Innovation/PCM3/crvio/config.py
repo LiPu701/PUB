@@ -56,6 +56,11 @@ PRESETS['PCM6'] = dict(
     gate_frozen_weight=2.0,
     est_lr_after_freeze=True,
 )
+PRESETS['PCM6v2'] = dict(
+    PRESETS['PCM6'],
+    gate_a_min=2.5,
+    gate_clean_only_weight=0.25,
+)
 
 # Values for option keys that a checkpoint's opt may lack: test_crvio.py and tools/pcm_diag.py build the model from
 # ckpt['opt']. Earlier v3 checkpoints lack the v4 switches below, so defaulting them to the exact v3 behaviour keeps
@@ -79,6 +84,8 @@ CKPT_DEFAULTS = dict(
     s0_use_xi=False,
     fuse_decoupled=False,
     gate_frozen_weight=2.0,
+    gate_a_min=0.0,
+    gate_clean_only_weight=0.05,
     est_lr_after_freeze=False,
     grad_accum=1,
     max_vram_gb=0.0,
@@ -195,6 +202,10 @@ def build_parser():
                    help='PCM6: split L_fuse into L_gain (normal+textureless, sg(pi)) and L_gate (normal+frozen, sg(k))')
     p.add_argument('--gate_frozen_weight', type=float, default=None,
                    help='relative weight of moving-frozen vs normal bucket in decoupled L_gate when frozen is present')
+    p.add_argument('--gate_a_min', type=float, default=None,
+                   help='>0: lower bound on PCM_net gate intercept a = PARAM_SCALE * gate_a applied after optimizer.step()')
+    p.add_argument('--gate_clean_only_weight', type=float, default=None,
+                   help='anchor weight on pure-clean batches (no frozen frames) in decoupled L_gate')
     p.add_argument('--pose0_uncertainty', type=str2bool, default=None,
                    help='predict 6-DoF log-variance directly from pose0 LSTM state h0 and feed it to Policy_net')
     p.add_argument('--s0_use_xi', type=str2bool, default=None,
@@ -305,6 +316,10 @@ def apply_preset(opt):
         raise ValueError('--t0_from_step must leave at least one interval for the policy loss')
     if not math.isfinite(opt.fuse_frozen_weight) or opt.fuse_frozen_weight <= 0:
         raise ValueError('--fuse_frozen_weight must be finite and positive')
+    if not math.isfinite(opt.gate_a_min) or opt.gate_a_min < 0:
+        raise ValueError('--gate_a_min must be finite and non-negative')
+    if not math.isfinite(opt.gate_clean_only_weight) or opt.gate_clean_only_weight <= 0:
+        raise ValueError('--gate_clean_only_weight must be finite and positive')
     return opt
 
 
