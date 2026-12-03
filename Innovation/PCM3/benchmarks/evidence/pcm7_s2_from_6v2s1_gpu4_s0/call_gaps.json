@@ -1,0 +1,74 @@
+{
+  "results/pcm7_s2_from_6v2s1_gpu4_s0_benchmark_learned/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 401,
+    "gap1_pct": 6.5,
+    "max_gap": 8
+  },
+  "results/pcm7_s2_from_6v2s1_gpu4_s0_benchmark_learned/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 610,
+    "gap1_pct": 9.35960591133005,
+    "max_gap": 9
+  },
+  "results/pcm7_s2_from_6v2s1_gpu4_s0_benchmark_learned/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 665,
+    "gap1_pct": 9.487951807228916,
+    "max_gap": 7
+  },
+  "results/pcm7_s2_from_6v2s1_gpu4_s0_benchmark_learned/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 672,
+    "gap1_pct": 7.004470938897168,
+    "max_gap": 13
+  },
+  "results/pcm7_s2_from_6v2s1_gpu4_s0_benchmark_match25/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 308,
+    "gap1_pct": 0.0,
+    "max_gap": 7
+  },
+  "results/pcm7_s2_from_6v2s1_gpu4_s0_benchmark_match25/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 537,
+    "gap1_pct": 0.0,
+    "max_gap": 14
+  },
+  "results/pcm7_s2_from_6v2s1_gpu4_s0_benchmark_match25/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 543,
+    "gap1_pct": 0.0,
+    "max_gap": 8
+  },
+  "results/pcm7_s2_from_6v2s1_gpu4_s0_benchmark_match25/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 559,
+    "gap1_pct": 0.0,
+    "max_gap": 16
+  },
+  "results/pcm7_s2_from_6v2s1_gpu4_s0_benchmark_match10/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 116,
+    "gap1_pct": 0.0,
+    "max_gap": 19
+  },
+  "results/pcm7_s2_from_6v2s1_gpu4_s0_benchmark_match10/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 199,
+    "gap1_pct": 0.0,
+    "max_gap": 39
+  },
+  "results/pcm7_s2_from_6v2s1_gpu4_s0_benchmark_match10/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 209,
+    "gap1_pct": 0.0,
+    "max_gap": 14
+  },
+  "results/pcm7_s2_from_6v2s1_gpu4_s0_benchmark_match10/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 215,
+    "gap1_pct": 0.0,
+    "max_gap": 44
+  }
+}

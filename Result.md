@@ -651,3 +651,241 @@
   2. **`match10(s0)` 双维度全面胜出**：在 10% 预算下，`match10(s0)`（**`9.00% / 15.12`** @ `9.19%`）不仅全面击败 `rand10`（`9.96% / 15.51` @ `9.88%`，少花视觉且降 **`-0.96%`**），也同时在平移、旋转与视觉省电上战胜 `match10(s0=0)`（`9.09% / 15.67` @ `9.44%`）。
   3. **去 `LayerNorm(9)` 释放纯“PCM 先验运动 + 静止风险桶”最优性能**：`match25(s0=0)` 取得 **`6.63% @ 24.89%`**（4 序列 **`8.87%`**，`gap1=0.0%`，`max_gap=8~18`），刷新全项目 25% 预算历史纪录——胜同主干 `rand25`（`8.44%`）**`-1.81%`**、胜 `interval4`（`7.09%`）**`-0.46%`**、胜 `PCM5 match25`（`6.99%`）`-0.36%`。
   4. **诚实定位 `s0` 在 25% 档位的局限**：虽然因果 EMA 消除了平台偏置，但因 `s0` 与误差相关性有限（Spearman `~0.301`）且帧间噪声叠加 50 步 EMA 在高不确定段后产生负向压制，25% 档位 `match25(s0)`（`7.68% @ 23.22%`）在 `m2_building2`（`13.59%` vs `10.47%`）上仍逊于不加噪声 `s0` 的纯物理先验风险桶 `match25(s0=0)`（`6.63%`）。因此，**基于 PCM 先验运动幅值 + 静止概率的简洁风险桶策略已具备作为定稿主策略的完整竞争力**。
+
+---
+
+## 15. 实验记录 #11：`PCM6v4` 单侧正残差 `s0` 快速验证（`pcm6v4_fast_gpu1_s0`，GPU 1 冻结主干 20 ep，seed 0）
+
+### 15.1 实验配置与运行记录
+
+- **核心设计（`--preset PCM6v4`，`policy_s0_residual=True`）**：针对 `PCM6v3` 中 `s0` 在 25% 档位反拖累 `m2_building2` 的现象，将 `RiskBucketPolicy` 拆分为 **干净 3 维基桶**（`[rot_norm, trans_norm, p_still] -> Linear(3,32) -> LeakyReLU -> Linear(32,1)`）+ **非负单侧残差支路**（`softplus(s0_scale_raw) * ReLU(s0_net(s0_norm))`），使模型以纯物理先验为保底，仅当归一化 `s0` 异常高危时允许单向加风险（零输入可随时消融）。
+- **运行记录**：以 `pcm6v3_ground_s2_l4_s0/checkpoints/stage2_last.pth` 为预训练起点，在 `gpu-ly` GPU 1 上冻结主干微调策略层 20 轮（`--freeze_est_epochs 20 --lr_policy 2e-4 --lr_est 0 --eta 0.10 --lambda_c_lr 0.02 --batch_size 64 --amp bf16`，`target_usage=0.25`），总耗时 `9,064 s` ≈ **2.52 小时**（`status.txt`: `fast exit=0 phase=complete`），Epoch 19 `m2_tree` 验证：`VAL t_rel=8.3785%`、`r_rel=29.15°/100m`、`t_rmse=0.0080 m`、`usage=37.71%`。
+- **仓库归档**：[summary_fast](Innovation/PCM3/benchmarks/evidence/pcm6v4_fast_gpu1_s0/summary_fast.json)、[call_gaps](Innovation/PCM3/benchmarks/evidence/pcm6v4_fast_gpu1_s0/call_gaps.json)、[run_gpu1.sh](Innovation/PCM3/benchmarks/evidence/pcm6v4_fast_gpu1_s0/run_gpu1.sh)、[status.txt](Innovation/PCM3/benchmarks/evidence/pcm6v4_fast_gpu1_s0/status.txt)。
+
+### 15.2 `policy_signal=full` vs `zero` 消融对比（同冻结主干）
+
+| 模式 | 决策运行数 | Usage (%) | Primary `t_rel` (%) | Primary `r_rel` (°/100m) | Primary `t_rmse` (m) | 4 序列总 `t_rel` (%) | `b2 / s2 / vi / occ` `t_rel` (%) | `match25` / `learned` `gap1` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `learned` (`s0` 开启) | 5 | 36.83±0.14 | **6.65±0.18** | 16.78±0.30 | **0.007308** | **8.85** | 11.10 / **2.04** / **6.81** / 15.45 | 9.3%~15.2% |
+| `learned` (`s0=0`) | 5 | 36.83±0.14 | **6.65±0.18** | 16.78±0.30 | **0.007308** | **8.85** | 11.10 / **2.04** / **6.81** / 15.45 | 9.3%~15.2% |
+| `match25` (`s0` 开启) | 1 | 24.30 | 7.03 | 15.68 | 0.007548 | 9.15 | 11.39 / 2.06 / 7.65 / 15.52 | **0.0%** (`max=12~27`) |
+| `match25` (`s0=0`) | 1 | 24.30 | 7.03 | 15.68 | 0.007548 | 9.15 | 11.39 / 2.06 / 7.65 / 15.52 | **0.0%** (`max=12~27`) |
+| `match10` (`s0` 开启) | 1 | 11.83 | 8.75 | **15.02** | 0.008111 | 10.42 | 15.31 / 3.26 / 7.67 / **15.42** | **0.0%** (`max=15~43`) |
+| `match10` (`s0=0`) | 1 | 11.83 | 8.75 | **15.02** | 0.008111 | 10.42 | 15.31 / 3.26 / 7.67 / **15.42** | **0.0%** (`max=15~43`) |
+
+> 注：校准阈值：`match25` = `0.87109375`、`match10` = `0.999755859375`（开启与 `s0=0` 完全一致）。
+
+**核心结论**：当仅允许 `s0` 单向提供正风险残差时，优化器主动将 `ReLU(s0_net(s0))` 推至严格 `0`——开启 `s0` 与 `s0=0` 在 6 组模式及所有 `call_gaps` 上**逐比特完全一致**。这从优化动力学角度直接证明：在干净 3 维 `[rot_norm, trans_norm, p_still]` 风险桶之外再引入 `U_pose0 / s0` 无正向增益，直接驱动了 **彻底舍弃 `s0` 的 `PCM7`** 设计。
+
+---
+
+## 16. 实验记录 #12：`PCM7` 舍弃 `s0` 两阶段 100-epoch（60+40）完整训练与评测（`pcm7_ground_s1/s2_gpu4_s0`，GPU 4 L40S，原生 `bs=32`，seed 0）
+
+### 16.1 实验配置与运行记录
+
+- **核心改动（`--preset PCM7`，`pcm_version=7`）**：完全继承 `PCM6v2` 融合与门控主干，彻底移除 `U_pose0` 与 `nll_s0`（`--pose0_uncertainty false`），`RiskBucketPolicy` 仅保留纯 3 维因果物理先验输入 `[rot_norm, trans_norm, p_still] -> Linear(3,32) -> LeakyReLU -> Linear(32,1)`（`--policy_input_mode motion_only --policy_s0_norm none --policy_s0_residual false`）。同时 `tools/benchmark.py` 新增 `--allow-custom-epochs` 以按 `opt['epochs_stage1']` 校验 60 轮一阶段末轮。
+- **运行记录**：北京时间 `2026-12-01 03:41:52` → `14:34:56` 在 `gpu-ly` GPU 4（NVIDIA L40S 46 GB，原生 `bs=32`、`amp=bf16`、`workers=8`、`seed=0`）全串行完成 **Stage 1（60 ep，`lr_stage1=3.5e-4`）→ S1 Benchmark/Diag → Stage 2（40 ep，`freeze_est_epochs=10`, `lr_policy=1e-4`, `lr_est=1e-5`, `target_usage=0.25`）→ S2 Benchmark/CallGaps/Diag**（总耗时约 **10.88 小时**，`status.txt`: `pipeline exit=0 phase=complete`）。
+- **一阶段 60 轮 `m2_tree` 验证曲线（关键过拟合证据）**：
+  - 前 40 轮稳步收敛并在 **Epoch 34~39 达到最优（且优于 `PCM6v2` S1 末轮 `9.58% / 8.27%`）**：
+    - Epoch 24：`VAL full 8.63% / 24.87°`、`VAL_rand25 8.99% / 22.53°`、`VAL_rand0 8.44% / 22.58°`
+    - Epoch 34：`VAL full 9.07% / 21.26°`、`VAL_rand25 8.25% / 21.34°`、`VAL_rand0 6.07% / 18.97°`
+    - **Epoch 39**：**`VAL full 8.83% / 23.40°`**、**`VAL_rand25 8.07% / 22.93°`**、`VAL_rand0 14.07% / 19.01°`
+  - **第 40 轮后持续过拟合退化**（6 条 Ground 训练集反复记忆，`pose` train loss 继续压低但泛化单调变差）：
+    - Epoch 44：`VAL full 9.45% / 24.16°`、`VAL_rand25 9.00% / 23.83°`、`VAL_rand0 9.88% / 22.21°`
+    - Epoch 49：`VAL full 10.29% / 27.05°`、`VAL_rand25 10.03% / 26.45°`、`VAL_rand0 11.97% / 26.27°`
+    - Epoch 54：`VAL full 11.22% / 32.37°`、`VAL_rand25 10.72% / 28.77°`、`VAL_rand0 14.48% / 26.73°`
+    - Epoch 59：`VAL full 11.35% / 32.67°`、`VAL_rand25 10.87% / 27.98°`、`VAL_rand0 15.78% / 25.02°`
+- **二阶段验证（基于过拟合 S1 Ep 59 继续训 40 ep）**：Epoch 39 `m2_tree` 验证：`VAL t_rel=9.68%`、`r_rel=30.90°/100m`、`t_rmse=0.0082 m`、`usage=31.67%`，最终 `lambda_c=6.9165e-5`。
+- **仓库归档**：
+  - 一阶段：[summary](Innovation/PCM3/benchmarks/evidence/pcm7_ground_s1_gpu4_s0/summary.json)、[diag_last](Innovation/PCM3/benchmarks/evidence/pcm7_ground_s1_gpu4_s0/diag_last.json)、[manifest](Innovation/PCM3/benchmarks/evidence/pcm7_ground_s1_gpu4_s0/manifest.json)
+  - 二阶段：[summary](Innovation/PCM3/benchmarks/evidence/pcm7_ground_s2_gpu4_s0/summary.json)、[diag_last](Innovation/PCM3/benchmarks/evidence/pcm7_ground_s2_gpu4_s0/diag_last.json)、[call_gaps](Innovation/PCM3/benchmarks/evidence/pcm7_ground_s2_gpu4_s0/call_gaps.json)、[manifest](Innovation/PCM3/benchmarks/evidence/pcm7_ground_s2_gpu4_s0/manifest.json)、[launch.sh](Innovation/PCM3/benchmarks/evidence/pcm7_ground_s2_gpu4_s0/launch.sh)、[status.txt](Innovation/PCM3/benchmarks/evidence/pcm7_ground_s2_gpu4_s0/status.txt)
+
+### 16.2 完整矩阵评测（Stage 1 60 ep + Stage 2 40 ep）
+
+| 模式 | 决策运行数 | Usage (%) | 一阶段 Primary `t_rel` / `r_rel` | 二阶段 Primary `t_rel` / `r_rel` | 二阶段 `t_rmse` (m) | 4 序列总 `t_rel` (%) | 二阶段 `m3_occlusion01` `t_rel` / `r_rel` (usage) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `full` | 1 | 100.00 | **9.30** / 20.85 | **7.28** / **18.08** | **0.007706** | **9.11** | **14.60** / **16.46** (100.0%) |
+| `rand50` | 3 | 49.91±0.70 | 11.54±0.15 / 20.07±0.09 | 9.47±0.17 / 18.39±0.27 | 0.008261 | 10.94 | 15.36 / 18.44 (50.3%) |
+| `rand25` | 3 | 25.24±0.56 | 13.21±0.34 / 20.37±0.33 | 11.39±0.21 / 19.59±0.31 | 0.008781 | 12.79 | 16.97 / 19.23 (24.8%) |
+| `rand10` | 3 | 9.88±0.50 | 15.80±0.49 / 20.25±0.28 | 13.58±0.34 / 20.59±0.23 | 0.009471 | 14.65 | 17.85 / 19.86 (10.2%) |
+| `rand0` | 1 | 0.05 | 24.18 / 23.18 | 23.38 / 23.68 | 0.011937 | 22.22 | 18.74 / 20.67 (0.05%) |
+| `blank` | 1 | 100.00 | 25.19 / 22.98 | 21.68 / 24.25 | 0.011775 | 21.19 | 19.74 / 21.55 (100.0%) |
+| `interval4` | 1 | 25.01 | — | 11.04 / 19.59 | 0.008570 | 12.32 | 16.16 / 19.19 (25.0%) |
+| `learned` | 5 | 30.99±0.10 | — | **10.52±0.10** / 19.13±0.17 | **0.008478** | **11.86** | 15.87 / 19.00 (32.2%) |
+| `match25` | 1 | **25.25** | — | **10.86** / **18.91** | 0.008580 | 12.41 | 17.07 / 19.06 (26.8%) |
+| `match10` | 1 | 9.91 | — | 13.90 / 20.97 | 0.009517 | 14.92 | 18.00 / 19.71 (10.5%) |
+
+> 注：`m2_tree` 校准阈值：`match25` = `0.53515625`、`match10` = `0.99853515625`。
+
+### 16.3 逐序列精度、跨平台用量对齐与调用间隔诊断（`call_gaps.json`）
+
+| 测试序列 | S1 `full` / `rand0` `t_rel` | S2 `full` / `rand25` `t_rel` | S2 `interval4` `t_rel` | `learned` `t_rel`/`r_rel` (u, `gap1`/`max`) | `match25` `t_rel`/`r_rel` (u, `gap1`/`max`) | `rand10` / `match10` `t_rel` (u, `gap1`/`max`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `m2_building2` (主表) | 14.77 / 35.61 | **12.64** / 23.49 | 22.67 | 20.92 / 25.26 (28.61%, 7.3%/8) | **21.96** / 24.47 (22.35%, 0%/7) | 28.58 / 29.96 (8.70%, 0%/18) |
+| `m2_street2` (主表) | 7.08 / 30.11 | **3.12** / 5.46 | 5.50 | **5.11** / 12.67 (33.77%, 8.9%/9) | **5.23** / 12.51 (28.48%, 0%/15) | 6.78 / **6.61** (11.18%, 0%/35) |
+| `m3_varyingillu01` (主表) | 6.04 / 6.82 | 6.07 / 5.23 | **4.95** | 5.54 / 19.44 (30.59%, 7.7%/14) | 5.38 / 19.75 (24.92%, 0%/20) | 5.40 / **5.13** (9.84%, 0%/45) |
+| `m3_occlusion01` (压力) | 13.09 / 13.00 | **14.60** / 16.97 | 16.16 | 15.87 / 19.00 (32.24%, 10.3%/7) | 17.07 / 19.06 (26.82%, 0%/10) | 17.85 / 18.00 (10.45%, 0%/15) |
+
+### 16.4 机制诊断（`diag_last.json`）与核心结论
+
+- **机制诊断（3 条正常主表均值）**：
+  - **一阶段（60 ep）**：`pi_trans_normal=0.854`、`a_trans=2.504`、`c_trans=1.252`、**`pi_trans_frozen=0.227`（全系列最低）**、**`gain_ratio_frozen=0.381`**、无纹理增益比 `0.025~0.062`（`sigma_v_ratio=5.49~6.71`）、`stop_net_m=0.086 m`、`stop_p_still=0.909`、`prior_r2_fwd_drop=1.693`、`static_yaw_slope=0.983`。
+  - **二阶段（40 ep）**：`pi_trans_normal=0.856`、`a_trans=2.516`、`c_trans=1.219`、`pi_trans_frozen=0.265`、`gain_ratio_frozen=0.405`、无纹理增益比 `0.037~0.087`、`stop_net_m=0.090 m`、`stop_p_still=0.879`、`prior_r2_fwd_drop=1.700`、`static_yaw_slope=0.983`、`spearman_varp_err=0.151`。
+- **核心结论**：
+  1. **舍弃 `s0` 的纯 3 维 `motion_only` 策略与解耦门控机理健壮**：`match25`（`10.86% / 18.91 @ 25.25%`）在同主干下稳定击败 `rand25`（`11.39%`）与 `interval4`（`11.04%`），`learned`（`10.52% @ 30.99%`）同主干占优；跨平台用量稳定在 `22.35%~28.48%` 且 `match25 / match10` 均维持 `gap1=0.0%`；同时一/二阶段冻结帧平移门控压至 **`0.227 / 0.265`**（全系列最佳）。
+  2. **精确定位主干退化唯一根因：Ground 一阶段 60 轮严重过拟合（非去 `s0` 导致）**：
+     - 训练至 **Ep 39** 时，`PCM7`（无 `U_pose0`）在 `m2_tree` 上达 **`VAL full 8.83% / VAL_rand25 8.07%`**，全面优于 `PCM6v2` S1 40 ep 末轮（`9.58% / 8.27%`）；
+     - 第 40→59 轮在仅 6 条训练序列上过拟合后，`VAL full` 由 `8.83%` 单调恶化至 `11.35%`（`VAL_rand25` `8.07% → 10.87%`），纯惯性能力被显著破坏（`S1 rand0 24.18%`、`S2 m2_building2 rand0 35.48%`，远高于 `PCM6v2/v3` 的 `21.07%`），直接导致二阶段 `full (7.28% vs 5.25%)` 与 `match25 (10.86% vs 6.63%)` 整体上移。
+  3. **低成本验证动作**：`gpu-ly` 已完整保存未过拟合的 **`pcm7_ground_s1_gpu4_s0/checkpoints/stage1_039.pth` 与 `stage1_best.pth`**；只需直接基于 `stage1_039.pth` 重跑 40 轮二阶段（约 3.5h，或复跑严格 `40+40` 完整对齐），即可无过拟合地定锤 `PCM7` 真实上限，并据此决定 Ground 最终定稿预设。
+
+---
+
+## 17. 实验记录 #13：`PCM7` 严格冻结协议 `40+40` 完整训练与评测（`pcm7_40_40_ground_s1/s2_gpu4_s0`，GPU 4 L40S，原生 `bs=32`，seed 0）
+
+### 17.1 实验配置与运行记录
+
+- **严格对标（`--preset PCM7`，`40+40`）**：严格按 [protocol_v1.json](Innovation/PCM3/benchmarks/protocol_v1.json)（`epochs_stage1=40, epochs_stage2=40`，一阶段 Benchmark 不使用 `--allow-custom-epochs`）与 `PCM6v2` 完全相同的超参数执行训练与评测（`lr_stage1=3.5e-4`、`bs=32`、`amp=bf16`、`workers=8`、`seed=0`、`freeze_est_epochs=10`、`lr_policy=1e-4`、`lr_est=1e-5`、`target_usage=0.25`）。**与 `PCM6v2` 一阶段唯一代码变量仅在于关闭 `U_pose0` 与 `0.05 * nll_s0`（`pose0_uncertainty=False`）**；策略层使用纯 3 维 `policy_input_mode='motion_only'`。
+- **运行时间线**：北京时间 `2026-12-01 15:26:50` → `2026-12-02 01:09:23` 在 `gpu-ly` GPU 4（NVIDIA L40S 46 GB）全串行完成（总耗时 **约 9.71 小时**，`status.txt`: `pipeline exit=0 phase=complete`）：
+  - `stage1_train`（`15:26 → 20:05`，约 4.65h）→ `stage1_benchmark`（`20:05 → 20:26`）→ `stage1_diag`（`20:26 → 20:45`）
+  - `stage2_train`（`20:45 → 00:06`，约 3.35h）→ `stage2_benchmark`（`00:06 → 00:49`）→ `stage2_call_gaps / diag`（`00:49 → 01:09`）
+- **验证集（`m2_tree`）表现**：
+  - **一阶段 Epoch 39**：`VAL full 10.62% / 23.65°`、`VAL_rand25 10.60% / 19.11°`、`VAL_rand0 8.06% / 21.00°`（末 iter `a_trans=2.500, c_trans=1.017, pi_clean=0.892, eps_mean=0.178, k_trans=0.759`）。
+  - **二阶段 Epoch 39**：`VAL t_rel=9.14%`、`r_rel=22.02°/100m`、`t_rmse=0.0080 m`、`usage=31.92%`，最终 `lambda_c=9.4488e-5`。
+- **仓库归档**：
+  - 一阶段：[summary](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s1_gpu4_s0/summary.json)、[diag_last](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s1_gpu4_s0/diag_last.json)、[manifest](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s1_gpu4_s0/manifest.json)
+  - 二阶段：[summary](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu4_s0/summary.json)、[diag_last](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu4_s0/diag_last.json)、[call_gaps](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu4_s0/call_gaps.json)、[manifest](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu4_s0/manifest.json)、[launch.sh](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu4_s0/launch.sh)、[status.txt](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu4_s0/status.txt)
+
+### 17.2 完整矩阵评测（Stage 1 40 ep + Stage 2 40 ep）
+
+| 模式 | 决策运行数 | Usage (%) | 一阶段 Primary `t_rel` / `r_rel` | 二阶段 Primary `t_rel` / `r_rel` | 二阶段 `t_rmse` (m) | 4 序列总 `t_rel` (%) | 二阶段 `m3_occlusion01` `t_rel` / `r_rel` (usage) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `full` | 1 | 100.00 | **10.26** / 22.20 | **6.53** / 22.24 | **0.007130** | **8.24** | 13.36 / 14.44 (100.0%) |
+| `rand50` | 3 | 49.91±0.70 | 13.02±0.25 / 19.22±0.27 | 8.27±0.11 / 19.98±0.22 | 0.007475 | 9.18 | 11.90±0.21 / 14.02 (50.3%) |
+| `rand25` | 3 | 25.24±0.56 | 14.81±0.38 / 18.40±0.40 | 10.29±0.39 / 19.08±0.62 | 0.008123 | 10.55 | 11.35 / 13.86 (24.8%) |
+| `rand10` | 3 | 9.88±0.50 | 15.97±0.32 / **18.08**±0.38 | 12.68±0.40 / 18.38±0.33 | 0.008853 | 12.37 | 11.44 / 13.84 (10.2%) |
+| `rand0` | 1 | 0.05 | 24.89 / 20.52 | 22.51 / 19.50 | 0.010925 | 19.73 | 11.41 / **13.72** (0.05%) |
+| `blank` | 1 | 100.00 | 23.57 / 23.86 | 18.44 / 28.14 | 0.011185 | 17.59 | 15.03 / 15.75 (100.0%) |
+| `interval4` | 1 | 25.01 | — | 10.04 / 18.61 | 0.007995 | 10.36 | 11.29 / 13.94 (25.0%) |
+| `learned` | 5 | 29.50±0.14 | — | **9.39±0.39** / 18.95±0.06 | **0.007848** | **9.88** | 11.36 / 13.88 (30.7%) |
+| `match25` | 1 | **22.81** | — | 10.36 / 18.68 | 0.008174 | 10.57 | **11.18** / 13.96 (24.0%) |
+| `match10` | 1 | **9.07** | — | **12.49** / **17.81** | 0.008781 | **12.19** | **11.27** / 13.73 (9.5%) |
+
+> 注：`m2_tree` 校准阈值：`match25` = `0.5625`、`match10` = `0.998779296875`。
+
+### 17.3 逐序列精度、跨平台用量对齐与调用间隔诊断（`call_gaps.json`）
+
+| 测试序列 | S1 `full` / `rand0` `t_rel` | S2 `full` / `rand25` `t_rel` | S2 `interval4` `t_rel` | `learned` `t_rel`/`r_rel` (u, `gap1`/`max`) | `match25` `t_rel`/`r_rel` (u, `gap1`/`max`) | `rand10` / `match10` `t_rel` (u, `gap1`/`max`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `m2_building2` (主表) | 15.35 / 33.82 | **9.74** / 20.47 | 19.59 | **17.65** / 27.94 (25.75%, 7.2%/9) | 21.02 / 28.14 (18.92%, 0%/8) | 26.38 / **26.32** (7.37%, 0%/20) |
+| `m2_street2` (主表) | 7.67 / 29.62 | **4.29** / 5.24 | 5.37 | 5.37 / 12.25 (33.44%, 9.4%/9) | **4.96** / 11.25 (26.67%, 0%/11) | 5.91 / **5.80** (10.80%, 0%/30) |
+| `m3_varyingillu01` (主表) | 7.74 / 11.24 | 5.57 / 5.16 | 5.17 | 5.15 / 16.66 (29.30%, 7.2%/12) | **5.11** / 16.64 (22.84%, 0%/13) | 5.75 / **5.36** (9.06%, 0%/32) |
+| `m3_occlusion01` (压力) | 25.94 / 25.36 | 13.36 / 11.35 | 11.29 | 11.36 / 13.88 (30.71%, 9.4%/8) | **11.18** / 13.96 (24.00%, 0%/8) | 11.44 / **11.27** (9.52%, 0%/15) |
+
+### 17.4 机制诊断（`diag_last.json`）与跨平台退化深层归因
+
+- **机制诊断（3 条正常主表均值）**：
+  - **一阶段（40 ep）**：`pi_trans_normal=0.858`、`pi_trans_frozen=0.373`、`gain_ratio_frozen=0.369`、无纹理增益比 `0.031~0.037`（`sigma_v_ratio=4.25~4.65`）、`stop_net_m=0.144 m`、`stop_p_still=0.870`、`prior_r2_fwd_drop=1.526`、`static_yaw_slope=0.980`。
+  - **二阶段（40 ep）**：`pi_trans_normal=0.853`、`pi_trans_frozen=0.385`、`gain_ratio_frozen=0.459`、无纹理增益比 `0.033~0.043`（`sigma_v_ratio=4.55~5.16`）、**`stop_net_m=0.075 m`**（`m2_building2 0.034 m`）、`stop_p_still=0.869`、`prior_r2_fwd_drop=1.640`、`static_yaw_slope=0.981`、`spearman_varp_err=0.188`。
+- **核心结论**：
+  1. **消除 60 轮过拟合后整体大幅反弹**：相比 `PCM7 (60+40)`，`full` 由 `7.28% → 6.53%`（4 序列 `9.11% → 8.24%`）、`learned` `10.52% → 9.39%`（4 序列 `11.86% → 9.88%`）、`match25` `10.86% → 10.36% @ 22.81%`（4 序列 `12.41% → 10.57%`）、`match10` `13.90% → 12.49% @ 9.07%`（少用视觉且胜 `rand10 12.68% @ 9.88%`）。
+  2. **M3 遮挡与变光照刷新全项目历史纪录**：`m3_occlusion01` 二阶段全面压至 **`11.18%` (`match25`) / `11.27%` (`match10`) / `11.36%` (`learned`) / `13.36%` (`full`)**，较 `PCM6v2/v3`（`15.0%~15.6%`）暴降 **~4 个百分点** 创历史最低；`m3_varyingillu01`（`5.11%~5.57%`）同样刷新全项目最好成绩。
+  3. **核心归因（并非 `nll_s0` 梯度缺失，而是跨 M2/M3 平台的单种子局部极小分叉 + 高视觉增益放大）**：核查 [losses.py](Innovation/PCM3/crvio/losses.py#L21-L25) 与 [vio.py](Innovation/PCM3/crvio/vio.py#L232-L237) 可知，`pose0_nll` 对 `pose0` 与 `h0_top` 均已严格 `.detach()`，因此移除 `U_pose0` **不会拿走任何主干反传梯度**——一阶段改变的仅是模块初始化的 RNG 序列号、全局 `grad_clip` 范数（因少 `U_pose0` 梯度），以及运行环境（`PCM6v2` 为 GCP L4 / PyTorch 2.9.1，`PCM7` 为 L40S / PyTorch 2.6.0）。实测两版 `PCM7`（`60+40` 与 `40+40`）在同机同 `seed=0` 下走入完全一致的早期优化轨迹（`ep 0 iter 0/20` 逐位相同），落入了“**M3 惯性极强（`vi r2_imu=+0.861`, `occ rand0=11.41%`）但 M2 惯性坍塌（`s2 r2_imu=-0.635`, `b2/s2 rand0=33.55% / 26.68%`）**”的局部极小；叠加 `PCM7_40 S1` 在 M2 上学出更高的平移视觉增益（`b2 0.536` vs `PCM6v2 0.424`、`s2 0.663` vs `0.589`），进一步削弱了长盲区纯惯性保持能力。
+  4. **策略本身有效，受限于 `m2_building2` 底子差与预算偏紧；验证路径明确**：策略层 3 维 `motion_only` 机理完全健康——`learned (9.39%)` 击败 `rand25 (10.29%)` 与 `interval4 (10.04%)`，`match10 (12.49% @ 9.07%)` 少耗视觉且胜 `rand10 (12.68%)`，`match25` 在 `m2_street2 (4.96% vs 5.37%)`、`m3_varyingillu01 (5.11% vs 5.17%)`、`m3_occlusion01 (11.18% vs 11.29%)` 三条序列上均胜过 `interval4`（且全序列 `gap1=0.0%`）；唯独 `m2_building2` 因大量停车省电叠加 `m2_tree` 标定阈值偏紧仅用到 **`18.92%`** 视觉（比 `interval4 25.02%` 少 6%），撞上 `rand0=33.55%` 的差底子拉高了 Primary 均值（`21.02%`）。下一步验证分两条线：① 直接在已验证最强的 `pcm6v2_ground_s1_l4_s0/checkpoints/stage1_last.pth` 主干上只跑 40 轮 `PCM7`（`motion_only`）二阶段（约 4h），隔离验证纯 3 维策略在好主干上的上限（是否追平或超越 `PCM6v3 s0=0 6.63%`）；② 用多随机种子（`seed 1, 2`）评估一阶段 M2/M3 惯性方差，避免单种子局部极小误判。
+
+---
+
+## 18. 实验记录 #14：`PCM6v2` Stage 1 → `PCM7` Stage 2（seed 0，GPU 4）
+
+以 `pcm6v2_ground_s1_l4_s0/checkpoints/stage1_last.pth` 为起点，在 `gpu-ly` GPU 4 上训练 40 轮 `PCM7` Stage 2，前 10 轮冻结估计器。训练、评测及诊断于北京时间 `2026-12-02 20:21:31` 完成，状态为 `pipeline exit=0 phase=complete`。[启动命令](Innovation/PCM3/benchmarks/evidence/pcm7_s2_from_6v2s1_gpu4_s0/launch.sh) · [运行状态](Innovation/PCM3/benchmarks/evidence/pcm7_s2_from_6v2s1_gpu4_s0/status.txt)
+
+| 模式 | 决策运行数 | Primary `t_rel` (%) | Primary `r_rel` (°/100m) | Primary 视觉用量 (%) | 4 序列 `t_rel` (%) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `full` | 1 | 5.42 | 20.54 | 100.00 | 7.81 |
+| `rand50` | 3 | 6.56±0.12 | 17.91 | 49.91 | 8.67 |
+| `rand25` | 3 | 8.04±0.08 | 16.68 | 25.24 | 9.79 |
+| `rand10` | 3 | 10.08±0.46 | 15.75 | 9.88 | 11.31 |
+| `rand0` | 1 | 15.11 | 16.26 | 0.05 | 15.04 |
+| `blank` | 1 | 20.79 | 17.65 | 100.00 | 19.40 |
+| `interval4` | 1 | 7.14 | 16.17 | 25.01 | 9.14 |
+| `learned` | 5 | 7.05±0.25 | 16.96 | 29.59 | 9.07 |
+| `match25` | 1 | 7.52 | 17.01 | 24.46 | 9.42 |
+| `match10` | 1 | 9.71 | 15.91 | 9.22 | 11.04 |
+
+- `match25` 在 `m2_street2`、`m3_varyingillu01` 和 `m3_occlusion01` 上的 `t_rel` 低于 `interval4`。`m2_building2` 上为 `12.92%` 对 `11.39%`，Primary 均值分别为 `7.52%` 和 `7.14%`。`match10` 在视觉用量 `9.22%` 时取得 `9.71%`，`rand10` 在 `9.88%` 时取得 `10.08%`。[完整评测](Innovation/PCM3/benchmarks/evidence/pcm7_s2_from_6v2s1_gpu4_s0/summary.json) · [评测清单](Innovation/PCM3/benchmarks/evidence/pcm7_s2_from_6v2s1_gpu4_s0/manifest.json)
+- `match25` 和 `match10` 的四条序列均为 `gap1=0.0%`，最大调用间隔分别为 `7–16` 和 `14–44` 帧。[调用间隔](Innovation/PCM3/benchmarks/evidence/pcm7_s2_from_6v2s1_gpu4_s0/call_gaps.json) · [机制诊断](Innovation/PCM3/benchmarks/evidence/pcm7_s2_from_6v2s1_gpu4_s0/diag_last.json)
+
+---
+
+## 19. 实验记录 #15：`PCM7` 地面 `40+40` 三训练种子对比
+
+三个训练种子均使用 `PCM7` Stage 1 与 Stage 2 各 40 轮。主表在每个决策运行内对三条正常测试序列等权平均。每格依次给出 `t_rel (%) / r_rel (°/100m) / 视觉用量 (%)`。跨种子列用三个 checkpoint 的主表均值计算总体标准差（`ddof=0`）。
+
+### 19.1 Stage 1
+
+| 模式 | seed 0 · GPU 4 | seed 1 · GPU 1 | seed 2 · GPU 0 | 跨种子 mean ± std |
+| :--- | ---: | ---: | ---: | ---: |
+| `full` | 10.26 / 22.20 / 100.00 | 6.19 / 18.75 / 100.00 | 8.53 / 24.73 / 100.00 | 8.32±1.67 / 21.89±2.45 / 100.00±0.00 |
+| `rand50` | 13.02 / 19.22 / 49.91 | 7.63 / 15.24 / 49.91 | 9.68 / 19.45 / 49.91 | 10.11±2.22 / 17.97±1.93 / 49.91±0.00 |
+| `rand25` | 14.81 / 18.40 / 25.24 | 9.12 / 14.73 / 25.24 | 11.20 / 17.82 / 25.24 | 11.71±2.35 / 16.99±1.61 / 25.24±0.00 |
+| `rand10` | 15.97 / 18.08 / 9.88 | 11.96 / 15.07 / 9.88 | 12.85 / 17.80 / 9.88 | 13.59±1.72 / 16.98±1.36 / 9.88±0.00 |
+| `rand0` | 24.89 / 20.52 / 0.05 | 19.40 / 16.79 / 0.05 | 17.71 / 18.62 / 0.05 | 20.67±3.07 / 18.64±1.52 / 0.05±0.00 |
+| `blank` | 23.57 / 23.86 / 100.00 | 21.02 / 15.97 / 100.00 | 18.51 / 17.91 / 100.00 | 21.03±2.07 / 19.25±3.36 / 100.00±0.00 |
+
+- seed 0 · GPU 4　[评测](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s1_gpu4_s0/summary.json) · [清单](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s1_gpu4_s0/manifest.json) · [诊断](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s1_gpu4_s0/diag_last.json)
+- seed 1 · GPU 1　[评测](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s1_gpu1_s1/summary.json) · [清单](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s1_gpu1_s1/manifest.json) · [诊断](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s1_gpu1_s1/diag_last.json)
+- seed 2 · GPU 0　[评测](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s1_gpu0_s2/summary.json) · [清单](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s1_gpu0_s2/manifest.json) · [诊断](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s1_gpu0_s2/diag_last.json)
+
+### 19.2 Stage 2
+
+| 模式 | seed 0 · GPU 4 | seed 1 · GPU 1 | seed 2 · GPU 0 | 跨种子 mean ± std |
+| :--- | ---: | ---: | ---: | ---: |
+| `full` | 6.53 / 22.24 / 100.00 | 5.70 / 21.01 / 100.00 | 7.39 / 19.71 / 100.00 | 6.54±0.69 / 20.99±1.03 / 100.00±0.00 |
+| `rand50` | 8.27 / 19.98 / 49.91 | 6.63 / 17.91 / 49.91 | 8.06 / 15.20 / 49.91 | 7.66±0.73 / 17.70±1.96 / 49.91±0.00 |
+| `rand25` | 10.29 / 19.08 / 25.24 | 7.73 / 17.33 / 25.24 | 9.49 / 13.90 / 25.24 | 9.17±1.07 / 16.77±2.15 / 25.24±0.00 |
+| `rand10` | 12.68 / 18.38 / 9.88 | 9.72 / 17.58 / 9.88 | 12.39 / 14.57 / 9.88 | 11.60±1.33 / 16.85±1.64 / 9.88±0.00 |
+| `rand0` | 22.51 / 19.50 / 0.05 | 16.30 / 19.70 / 0.05 | 17.05 / 16.09 / 0.05 | 18.62±2.77 / 18.43±1.66 / 0.05±0.00 |
+| `blank` | 18.44 / 28.14 / 100.00 | 17.42 / 19.14 / 100.00 | 16.10 / 16.42 / 100.00 | 17.32±0.96 / 21.23±5.01 / 100.00±0.00 |
+| `interval4` | 10.04 / 18.61 / 25.01 | 7.75 / 17.58 / 25.01 | 8.62 / 14.04 / 25.01 | 8.80±0.95 / 16.74±1.96 / 25.01±0.00 |
+| `learned` | 9.39 / 18.95 / 29.50 | 6.96 / 17.55 / 30.08 | 8.63 / 13.99 / 28.84 | 8.33±1.01 / 16.83±2.09 / 29.47±0.50 |
+| `match25` | 10.36 / 18.68 / 22.81 | 7.02 / 17.86 / 24.94 | 8.62 / 13.47 / 23.79 | 8.67±1.37 / 16.67±2.29 / 23.85±0.87 |
+| `match10` | 12.49 / 17.81 / 9.07 | 8.76 / 17.43 / 10.10 | 11.35 / 14.34 / 9.36 | 10.87±1.56 / 16.53±1.56 / 9.51±0.43 |
+
+- seed 0 · GPU 4　[评测](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu4_s0/summary.json) · [清单](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu4_s0/manifest.json) · [诊断](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu4_s0/diag_last.json) · [调用间隔](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu4_s0/call_gaps.json) · [启动命令](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu4_s0/launch.sh) · [状态](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu4_s0/status.txt)
+- seed 1 · GPU 1　[评测](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu1_s1/summary.json) · [清单](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu1_s1/manifest.json) · [诊断](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu1_s1/diag_last.json) · [调用间隔](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu1_s1/call_gaps.json) · [启动命令](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu1_s1/launch.sh) · [状态](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu1_s1/status.txt)
+- seed 2 · GPU 0　[评测](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu0_s2/summary.json) · [清单](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu0_s2/manifest.json) · [诊断](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu0_s2/diag_last.json) · [调用间隔](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu0_s2/call_gaps.json) · [启动命令](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu0_s2/launch.sh) · [状态](Innovation/PCM3/benchmarks/evidence/pcm7_40_40_ground_s2_gpu0_s2/status.txt)
+
+---
+
+## 20. 实验记录 #16：`PCM7v2` 地面二阶段去 `1/dist²` 消融（seed 1，GPU 0）
+
+以与第 19 节 `PCM7 seed 1` 完全相同的阶段一权重（`pcm7_40_40_ground_s1_gpu1_s1/checkpoints/stage1_last.pth`）为起点，在 `gpu-ly` GPU 0 上按严格控制变量配方训练 40 轮阶段二（`--preset PCM7v2 --stage 2 --seed 1 --freeze_est_epochs 10`）。唯一差异为关闭 Stage 2 策略损失中的 `1/dist²` 路程倒数平方权重（`--policy_dist_weight false`），同时保留窗口终点累计漂移监督 `win_drift`。训练、评测与机制诊断于北京时间 `2026-12-03 08:25:42` 全部完成（`pipeline exit=0 phase=complete`）。[启动验收](Innovation/PCM3/benchmarks/evidence/pcm7v2_s2_from_7s1_gpu0_s1/startup_acceptance.json) · [启动命令](Innovation/PCM3/benchmarks/evidence/pcm7v2_s2_from_7s1_gpu0_s1/launch.sh) · [运行状态](Innovation/PCM3/benchmarks/evidence/pcm7v2_s2_from_7s1_gpu0_s1/status.txt)
+
+### 20.1 严格配对总表对比（同 S1、同 `seed 1`）
+
+| 模式 | `PCM7`（含 `1/dist²`）Primary `t_rel` / `r_rel` / `usage` | `PCM7` 4 序列 `t_rel` (%) | **`PCM7v2`**（去 `1/dist²`）Primary `t_rel` / `r_rel` / `usage` | **`PCM7v2`** 4 序列 `t_rel` (%) | Primary `t_rel` 变化 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `full` | 5.70 / 21.01 / 100.00% | 6.96 | **5.67** / 21.15 / 100.00% | 7.02 | `-0.03%` |
+| `rand50` | 6.63±0.23 / 17.91 / 49.91% | 7.60 | **6.62±0.23** / 18.13 / 49.91% | 7.68 | `-0.01%` |
+| `rand25` | 7.73±0.17 / 17.33 / 25.24% | 8.36 | 7.76±0.21 / 17.69 / 25.24% | 8.49 | `+0.03%` |
+| `rand10` | 9.72±0.64 / 17.58 / 9.88% | 9.78 | 9.87±0.59 / 17.90 / 9.88% | 10.01 | `+0.15%` |
+| `rand0` | 16.30 / 19.70 / 0.05% | 14.64 | 16.39 / 20.01 / 0.05% | 14.83 | `+0.09%` |
+| `blank` | 17.42 / 19.14 / 100.00% | 15.76 | **17.33** / 19.08 / 100.00% | 15.76 | `-0.09%` |
+| `interval4` | 7.75 / 17.58 / 25.01% | 8.42 | 7.82 / 17.88 / 25.01% | 8.58 | `+0.07%` |
+| **`learned`** | 6.96±0.08 / 17.55 / 30.08% | 7.85 | **6.86±0.11** / 18.22 / **29.08%** | 7.86 | **`-0.10%`（省 `1.00%` 视觉）** |
+| **`match25`** | 7.02 / 17.86 / 24.94% | 7.88 | **6.77** / 18.22 / 26.54% | **7.80** | **`-0.25%`** |
+| **`match10`** | 8.76 / 17.43 / 10.10% | 9.09 | **8.32** / 18.11 / 10.58% | **8.88** | **`-0.44%`** |
+
+### 20.2 逐序列对比（`t_rel % / r_rel °/100m (usage %)`）
+
+| 序列 | `PCM7v2 full` | `PCM7v2 interval4` | `PCM7` `match25` | **`PCM7v2` `match25`** | `PCM7` `match10` | **`PCM7v2` `match10`** |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `m2_building2` (主表) | 6.26 / 34.61 | 11.85 / 28.74 (25.02%) | 9.59 / 28.51 (22.92%) | **8.34** / 30.08 (26.54%) | 14.12 / 26.21 (9.21%) | **12.73** / 27.99 (10.60%) |
+| `m2_street2` (主表) | 2.90 / 11.88 | 4.30 / 8.30 (25.01%) | **4.16** / 8.71 (26.94%) | 4.40 / 8.18 (24.35%) | **4.79** / 8.43 (10.91%) | 5.09 / 8.07 (9.64%) |
+| `m3_varyingillu01` (主表) | 7.84 / 16.96 | 7.32 / 16.60 (25.01%) | **7.31** / 16.36 (24.97%) | 7.58 / 16.40 (28.74%) | 7.35 / 17.66 (10.19%) | **7.13** / 18.28 (11.49%) |
+| `m3_occlusion01` (压力) | 11.07 / 20.99 | 10.85 / 20.01 (25.04%) | **10.47** / 19.79 (27.10%) | 10.88 / 20.12 (30.00%) | **10.11** / 19.78 (10.92%) | 10.57 / 20.17 (12.14%) |
+
+### 20.3 调用分布、机制诊断与结论
+
+- **调用间隔分布**（[调用间隔](Innovation/PCM3/benchmarks/evidence/pcm7v2_s2_from_7s1_gpu0_s1/call_gaps.json)）：确定性策略 `match25`（阈值 `0.4296875`）与 `match10`（阈值 `0.9946289`）四条序列全部 **`gap1=0.0%`**，最大盲区间隔分别为 `8–23` 帧与 `14–47` 帧；`learned` 采样下 `gap1=7.16%~10.47%`（最大间隔 `8–14` 帧）。
+- **机制诊断保持稳定**（[机制诊断](Innovation/PCM3/benchmarks/evidence/pcm7v2_s2_from_7s1_gpu0_s1/diag_last.json)）：3 条主表序列均值 `pi_trans_frozen=0.455`、`gain_ratio_frozen=0.620`、无纹理平移增益比 `0.021~0.028`（`sigma_v_ratio=5.10~5.65`）、`stop_net_m=0.093 m`（`m2_building2 0.0071 m`, `p_still=0.989`）、`prior_r2_fwd_drop=1.358`、`static_yaw_slope=0.984`，验证集 `m2_tree` `spearman_varp_err=0.229`、`partial_spearman_given_calls=0.231`。
+- **核心结论**：去掉对 KITTI 宽速度分布有害的 `1/dist²` 权重（同时保留 `win_drift`）后，不仅没有削弱地面表现，反而全面提升配对 `seed 1` 的全部三种策略模式：`learned` 降至 `6.86±0.11% @ 29.08%`（比 `PCM7` 更准且省 `1.00%` 视觉），`match25` 降至 **`6.77%`**（4 序列 **`7.80%`**，胜同主干 `interval4 7.82%` 达 `-1.05%`，慢速序列 `m2_building2` 更是压到 `8.34%` 胜 `interval4 11.85%` 达 **`-3.51%`**），`match10` 降至 **`8.32%`**（4 序列 **`8.88%`**，胜 `rand10 9.87%` 达 `-1.55%`）。由此确认 **`PCM7v2` 可作为地面与 KITTI 跨数据集完全统一的最终策略损失**。[完整评测](Innovation/PCM3/benchmarks/evidence/pcm7v2_s2_from_7s1_gpu0_s1/summary.json) · [评测清单](Innovation/PCM3/benchmarks/evidence/pcm7v2_s2_from_7s1_gpu0_s1/manifest.json)

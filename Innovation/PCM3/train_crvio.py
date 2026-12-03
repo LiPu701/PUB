@@ -68,6 +68,8 @@ def load_pretrained_model(model, weights):
         target_policy = {prefix + k: v.shape for k, v in model.Policy_net.state_dict().items()}
         if source_policy != target_policy:
             weights = {k: v for k, v in weights.items() if not k.startswith(prefix)}
+    if getattr(model, 'U_pose0', None) is None:
+        weights = {k: v for k, v in weights.items() if not k.startswith('U_pose0.')}
     missing, unexpected = model.load_state_dict(weights, strict=False)
     bad = unexpected + [k for k in missing if not k.startswith(prefix)]
     if bad:
@@ -203,7 +205,7 @@ def train_epoch(model, optimizer, loader, stage, temp, perturb_cfg, device, opt,
                 # Dual ascent on the call cost: log lambda_c follows the gap between the mean call probability and
                 # the target (lambda_c from KITTI left the ground policies at 0.5-8% vision).
                 gap = (p_acc / p_n) - opt.target_usage
-                opt.lambda_c = float(min(max(opt.lambda_c * math.exp(opt.lambda_c_lr * gap), 1e-7), 1e-1))
+                opt.lambda_c = float(min(max(opt.lambda_c * math.exp(opt.lambda_c_lr * gap), 1e-7), 10.0))
             if stage == 2 and ((opt.target_usage > 0 and p_n > 0) or getattr(opt, 'policy_rel_drift', False)):
                 values['lambda_c'] = opt.lambda_c
 

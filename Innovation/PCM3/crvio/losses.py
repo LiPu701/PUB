@@ -50,8 +50,11 @@ def stage2_loss(out, gt, q_v, opt, blank=None, frozen=None, q_i=None):
     if getattr(opt, 'policy_rel_drift', False):
         window_gt = gt[:, k:].detach()
         steps = window_gt.shape[1]
-        dist = window_gt[..., 3:].norm(dim=-1).sum(dim=1).clamp_min(opt.policy_dist_floor)
-        weight = ((steps * opt.b_d) / dist).clamp(max=5.0).square()
+        if getattr(opt, 'policy_dist_weight', True):
+            dist = window_gt[..., 3:].norm(dim=-1).sum(dim=1).clamp_min(opt.policy_dist_floor)
+            weight = ((steps * opt.b_d) / dist).clamp(max=5.0).square()
+        else:
+            weight = window_gt.new_ones(window_gt.shape[0])
         select = (weight[:, None] * selected_loss[:, k:]).mean()
 
         call = a[:, k:, None]

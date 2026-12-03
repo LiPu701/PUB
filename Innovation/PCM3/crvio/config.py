@@ -68,6 +68,22 @@ PRESETS['PCM6v3'] = dict(
     policy_s0_std_floor=0.20,
     policy_s0_clip=3.0,
 )
+PRESETS['PCM6v4'] = dict(
+    PRESETS['PCM6v3'],
+    policy_s0_residual=True,
+)
+PRESETS['PCM7'] = dict(
+    PRESETS['PCM6v2'],
+    pcm_version=7,
+    pose0_uncertainty=False,
+    policy_input_mode='motion_only',
+    policy_s0_norm='none',
+    policy_s0_residual=False,
+)
+PRESETS['PCM7v2'] = dict(
+    PRESETS['PCM7'],
+    policy_dist_weight=False,
+)
 
 # Values for option keys that a checkpoint's opt may lack: test_crvio.py and tools/pcm_diag.py build the model from
 # ckpt['opt']. Earlier v3 checkpoints lack the v4 switches below, so defaulting them to the exact v3 behaviour keeps
@@ -88,7 +104,9 @@ CKPT_DEFAULTS = dict(
     policy_s0_ema_alpha=0.02,
     policy_s0_std_floor=0.20,
     policy_s0_clip=3.0,
+    policy_s0_residual=False,
     policy_rel_drift=False,
+    policy_dist_weight=True,
     lambda_win_drift=1.0,
     policy_dist_floor=0.05,
     fuse_frozen_weight=1.0,
@@ -185,8 +203,8 @@ def build_parser():
     p.add_argument('--use_policy', type=str2bool, default=True, help='false: stage 1 only, tested at full vision')
     p.add_argument('--policy_type', choices=['mlp', 'risk_bucket'], default=None,
                    help='visual-call policy architecture; defaults to the preset')
-    p.add_argument('--policy_input_mode', choices=['s0_motion', 's0_only'], default='s0_motion',
-                   help='risk bucket input: s0 and stillness, with optional prior motion magnitudes')
+    p.add_argument('--policy_input_mode', choices=['s0_motion', 's0_only', 'motion_only'], default=None,
+                   help='risk bucket input: s0 and stillness, optional prior motion magnitudes, or motion_only')
     p.add_argument('--risk_r_min', type=float, default=0.025, help='minimum risk accumulated per interval')
     p.add_argument('--risk_alpha_init', type=float, default=4.0, help='initial slope of the risk bucket call logit')
     p.add_argument('--policy_s0_norm', choices=['none', 'causal_ema'], default=None,
@@ -197,6 +215,8 @@ def build_parser():
                    help='minimum std floor for causal_ema s0 z-score')
     p.add_argument('--policy_s0_clip', type=float, default=None,
                    help='symmetric clamp bound for normalized s0')
+    p.add_argument('--policy_s0_residual', type=str2bool, default=None,
+                   help='use clean motion+stillness base bucket plus non-negative unilateral ReLU(s0) surge branch')
     p.add_argument('--policy_signal', default='full', choices=['full', 'zero'],
                    help='full: the policy reads the prior log variances; zero: ablation without them')
     p.add_argument('--policy_detach_features', type=str2bool, default=True,
@@ -270,9 +290,11 @@ def build_parser():
                    help='first interval of a window where T^0 is supervised. Step 0 starts from the zero state, where '
                         'speed is unobservable without vision; at test time step 0 is always visual')
     p.add_argument('--policy_rel_drift', type=str2bool, default=None,
-                   help='normalize the stage-2 policy task by distance and add window drift supervision')
+                   help='add window drift supervision to the stage-2 policy task')
+    p.add_argument('--policy_dist_weight', type=str2bool, default=None,
+                   help='scale policy_rel_drift losses by ((steps*b_d)/dist)^2; false keeps win_drift without 1/dist^2')
     p.add_argument('--lambda_win_drift', type=float, default=1.0,
-                   help='window drift weight relative to the distance-normalized selected-step loss')
+                   help='window drift weight relative to the selected-step loss')
     p.add_argument('--policy_dist_floor', type=float, default=0.05,
                    help='minimum window distance (m) used to normalize the policy loss')
     p.add_argument('--lambda_c', type=float, default=3e-4,

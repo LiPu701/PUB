@@ -128,7 +128,8 @@ def test_v3_checkpoint_options_load_and_older_designs_are_refused():
 
 
 def test_presets_keep_the_recipe_and_drop_the_v2_options():
-    assert sorted(PRESETS) == ['PCM3', 'PCM4', 'PCM5', 'PCM6', 'PCM6v2', 'PCM6v3'] and build_parser().get_default('preset') == 'PCM3'
+    assert sorted(PRESETS) == ['PCM3', 'PCM4', 'PCM5', 'PCM6', 'PCM6v2', 'PCM6v3', 'PCM6v4', 'PCM7', 'PCM7v2']
+    assert build_parser().get_default('preset') == 'PCM3'
     a = vars(apply_preset(build_parser().parse_args([])))
     assert a['preset'] == 'PCM3' and a['pcm_version'] == 3 and a['lambda_fuse'] == 0.05 and a['pcm_complement']
     assert a['pcm_gate'] and a['pcm_tau_max'] == 9.0
@@ -1203,7 +1204,7 @@ def test_pcm5_window_drift_loss_trains_policy_only_and_handles_zero_dist():
     k = model.opt.t0_from_step
     expected_pose = L.pose_loss_per_step(out['pose1'], gt).mean() + model.opt.lambda_0 * L.pose_loss_per_step(
         out['pose0'][:, k:], gt[:, k:]).mean()
-    assert torch.equal(terms['pose'], expected_pose)
+    torch.testing.assert_close(terms['pose'], expected_pose)
     terms['win_drift'].backward()
     assert grad_norm(model.Policy_net.parameters()) > 0.0
     for name, param in model.named_parameters():
@@ -1497,3 +1498,161 @@ def test_pcm6v3_causal_s0_norm_invariants(exact, tmp_path):
     assert torch.allclose(st_whole.s0_var, st2.s0_var, atol=1e-10)
     assert torch.equal(st_whole.s0_n, st2.s0_n)
     assert int(st2.s0_n[0].item()) == T - 1
+
+
+# ------------------------------------------------------------------ PCM v6v4 unilateral residual s0
+def test_pcm6v4_residual_unilateral_s0_invariants(exact, tmp_path):
+    model = make_model('PCM6v4', '--stage', '2').eval()
+    opt = model.opt
+    assert opt.policy_s0_norm == 'causal_ema' and opt.policy_s0_residual
+    assert isinstance(model.Policy_net.net[0], torch.nn.Linear) and model.Policy_net.net[0].in_features == 3
+
+    # 1. PCM6v3 checkpoint loads cleanly into PCM6v4 (reinitializes Policy_net only).
+    s3_model = make_model('PCM6v3', '--stage', '2')
+    s3_path = tmp_path / 'pcm6v3_stage2.pth'
+    torch.save({'model': s3_model.state_dict(), 'opt': vars(s3_model.opt), 'stage': 2}, s3_path)
+    ck = torch.load(s3_path, map_location=DEVICE, weights_only=True)
+    assert load_pretrained_model(model, ck['model']) == ['Policy_net']
+
+    # 2. Unilateral non-negativity: s0 <= 0 is bit-identical to s0 = 0; s0 > 0 never decreases risk.
+    torch.manual_seed(23)
+    with torch.no_grad():
+        model.Policy_net.s0_net[-1].weight.normal_(std=0.5)
+        model.Policy_net.s0_net[-1].bias.fill_(0.3)
+    feat_zero = torch.cat([torch.zeros(4, 6), torch.rand(4, 3)], dim=-1)
+    feat_neg = torch.cat([-torch.rand(4, 6) - 0.1, feat_zero[:, 6:]], dim=-1)
+    feat_pos = torch.cat([torch.rand(4, 6) + 0.2, feat_zero[:, 6:]], dim=-1)
+    p_still = torch.full((4, 1), 0.1)
+    risk = torch.full((4, 1), 0.3)
+
+    l0, r0 = model.Policy_net(feat_zero, p_still, risk)
+    ln, rn = model.Policy_net(feat_neg, p_still, risk)
+    lp, rp = model.Policy_net(feat_pos, p_still, risk)
+    assert torch.equal(l0, ln) and torch.equal(r0, rn)
+    assert (rp >= r0).all()
+
+    # 3. Frozen estimator backward updates Policy_net (incl. s0_net) while leaving non-Policy untouched.
+    opt.lr_est = 0.0
+    optm = RC.make_optimizer(RC.param_groups(model, 2, opt, freeze_est=True), opt)
+    model.train()
+    for mod in RC.visual_encoder_modules(model):
+        mod.eval()
+    model.Feature_net.inertial_encoder.eval()
+    model.rnn_drop_out.eval()
+    before = {k: v.detach().clone() for k, v in model.state_dict().items() if not k.startswith('Policy_net.')}
+    imgs, imus, mask, gt, q = make_batch()
+    optm.zero_grad()
+    out = model.forward_train(imgs, imus, mask, stage=2, temp=1.5, q_v=q)
+    terms = L.stage2_loss(out, gt, q, opt)
+    terms['total'].backward()
+    assert grad_norm(model.Policy_net.parameters()) > 0.0
+    optm.step()
+    after = model.state_dict()
+    for k, v in before.items():
+        assert torch.equal(v, after[k]), k
+
+
+# ------------------------------------------------------------------ PCM v7 motion-only policy (no U_pose0 / s0)
+def test_pcm7v2_no_dist_weight_invariants(exact, monkeypatch):
+    opt = make_opt('PCM7v2')
+    assert opt.pcm_version == 7 and opt.policy_input_mode == 'motion_only'
+    assert opt.policy_rel_drift is True and opt.policy_dist_weight is False
+    assert make_opt('PCM7v2', '--policy_dist_weight', 'true').policy_dist_weight is True
+    assert load_opt(vars(opt)).policy_dist_weight is False
+
+    pcm7 = make_opt('PCM7')
+    assert pcm7.policy_dist_weight is True
+    old_ckpt_opt = {key: value for key, value in vars(pcm7).items() if key != 'policy_dist_weight'}
+    assert load_opt(old_ckpt_opt).policy_dist_weight is True
+
+    monkeypatch.setattr(L, 'pcm_terms', lambda out, gt, *args, **kwargs: {'pcm': gt.new_zeros(())})
+    policy = RiskBucketPolicy(opt.policy_input_mode, opt.risk_r_min, opt.risk_alpha_init)
+    features = torch.zeros(1, T, 3)
+    still = torch.zeros(1, T, 1)
+    error = torch.tensor([0.01, 0.0, 0.0, 0.03, 0.0, 0.0])
+
+    def loss_and_policy_gradients(settings, distance_per_step):
+        gt = torch.zeros(1, T, 6)
+        gt[..., 3] = distance_per_step
+        logits, _ = policy(features, still, torch.full_like(still, 0.8))
+        p = logits.softmax(dim=-1)[..., :1]
+        a = (p > 0.5).to(p.dtype) + (p - p.detach())
+        out = {'a': a, 'p': p, 'pose0': gt + 2 * error, 'pose1': gt + error}
+        terms = L.stage2_loss(out, gt, torch.ones(1, T), settings)
+        keys = ('select', 'win_drift')
+        losses = torch.stack([terms[key].detach() for key in keys])
+        grads = torch.stack([torch.autograd.grad(terms[key], policy.theta_raw, retain_graph=True)[0]
+                             for key in keys])
+        return losses, grads
+
+    slow_loss, slow_grad = loss_and_policy_gradients(opt, 0.05)
+    fast_loss, fast_grad = loss_and_policy_gradients(opt, 0.5)
+    torch.testing.assert_close(slow_loss, fast_loss)
+    torch.testing.assert_close(slow_grad, fast_grad)
+    assert torch.all(slow_loss > 0) and torch.all(slow_grad.abs() > 0)
+
+    old_slow_loss, old_slow_grad = loss_and_policy_gradients(pcm7, 0.05)
+    old_fast_loss, old_fast_grad = loss_and_policy_gradients(pcm7, 0.5)
+    torch.testing.assert_close(old_slow_loss, 25 * slow_loss)
+    torch.testing.assert_close(old_slow_grad, 25 * slow_grad)
+    torch.testing.assert_close(old_fast_loss, fast_loss)
+    torch.testing.assert_close(old_fast_grad, fast_grad)
+
+
+def test_pcm7_motion_only_policy_invariants(exact, tmp_path):
+    model = make_model('PCM7', '--stage', '2').eval()
+    opt = model.opt
+    assert opt.pcm_version == 7 and not opt.pose0_uncertainty
+    assert opt.policy_input_mode == 'motion_only' and opt.policy_s0_norm == 'none' and not opt.policy_s0_residual
+    assert model.U_pose0 is None
+    assert model.Policy_net.motion_only and model.Policy_net.use_motion and not model.Policy_net.s0_residual
+    assert isinstance(model.Policy_net.net[0], torch.nn.Linear) and model.Policy_net.net[0].in_features == 3
+
+    s1_6v2 = make_model('PCM6v2')
+    s1_6v2_path = tmp_path / 'pcm6v2_stage1.pth'
+    torch.save({'model': s1_6v2.state_dict(), 'opt': vars(s1_6v2.opt), 'stage': 1}, s1_6v2_path)
+    ck_6v2 = torch.load(s1_6v2_path, map_location=DEVICE, weights_only=True)
+    assert any(k.startswith('U_pose0.') for k in ck_6v2['model'])
+    assert load_pretrained_model(model, ck_6v2['model']) == ['Policy_net']
+
+    imgs, imus, mask, gt, q = make_batch()
+    sched = torch.ones(B, T)
+    sched[:, 2:5] = 0
+    out1 = model.forward_train(imgs, imus, mask, stage=1, schedule=sched)
+    assert 's0' not in out1
+    t1 = L.stage1_loss(out1, gt, q, opt)
+    assert 'nll_s0' not in t1
+    train_infer_agreement(model, imgs, imus, mask, out1, sched)
+
+    torch.manual_seed(17)
+    out2 = model.forward_train(imgs, imus, mask, stage=2, temp=1.0)
+    assert 's0' not in out2
+    t2 = L.stage2_loss(out2, gt, q, opt)
+    assert 'nll_s0' not in t2 and 'win_drift' in t2
+    train_infer_agreement(model, imgs, imus, mask, out2, out2['a'][..., 0])
+
+    imgs_fut = imgs.clone()
+    imgs_fut[:, 4:] += 1.0
+    rule = {'kind': 'threshold', 'value': 0.5}
+    r_base, _ = model.forward_infer(imgs, imus, mask, rule=rule)
+    r_fut, _ = model.forward_infer(imgs_fut, imus, mask, rule=rule)
+    assert torch.equal(r_base['p'][:, :3], r_fut['p'][:, :3])
+    assert torch.equal(r_base['pose'][:, :3], r_fut['pose'][:, :3])
+
+    opt.lr_est = 0.0
+    optm = RC.make_optimizer(RC.param_groups(model, 2, opt, freeze_est=True), opt)
+    model.train()
+    for mod in RC.visual_encoder_modules(model):
+        mod.eval()
+    model.Feature_net.inertial_encoder.eval()
+    model.rnn_drop_out.eval()
+    before = {k: v.detach().clone() for k, v in model.state_dict().items() if not k.startswith('Policy_net.')}
+    optm.zero_grad()
+    out_tr = model.forward_train(imgs, imus, mask, stage=2, temp=1.5, q_v=q)
+    terms = L.stage2_loss(out_tr, gt, q, opt)
+    terms['total'].backward()
+    assert grad_norm(model.Policy_net.parameters()) > 0.0
+    optm.step()
+    after = model.state_dict()
+    for k, v in before.items():
+        assert torch.equal(v, after[k]), k

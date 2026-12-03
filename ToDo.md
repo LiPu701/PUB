@@ -68,8 +68,25 @@
 
 ---
 
-## 6. 后续论文定稿实验（待主方案锁死后执行）
+## 6. 已完成：`PCM6v4` 快速消融与 `PCM7` 100-epoch（60+40）舍弃 `s0` 验证（seed 0）
 
-- [ ] 地面多随机种子复验（`seed 1, seed 2` 完整 `Stage 1 + Stage 2`）
+- [x] **`PCM6v4` 单侧残差快速验证（`pcm6v4_fast_gpu1_s0`，GPU 1，20 ep 冻结主干）**：实测优化器将单侧 `ReLU(s0)` 分支压至严格 `0`（`s0` 开启与 `s0=0` 在 6 组模式及 `call_gaps` 上逐比特一致：`learned 6.65% @ 36.83%`、`match25 7.03% @ 24.30%`），证伪 `s0` 对纯物理先验桶的边际增益，结果已归档至 [Result.md](Result.md) 第 15 节；
+- [x] **实现并跑完 `--preset PCM7`（`pcm_version=7`，100 ep = 60 S1 + 40 S2，`pcm7_ground_s1/s2_gpu4_s0`，GPU 4 L40S，原生 `bs=32`）**：完整矩阵、逐序列用量与诊断归档至 [Result.md](Result.md) 第 16 节：
+  - **策略与门控正常**：3 维 `[rot_norm, trans_norm, p_still]` 跨平台用量对齐（`22.35%~28.48%`、`gap1=0.0%`），`match25 (10.86%)` / `learned (10.52%)` 均胜同主干 `rand25 (11.39%)` 与 `interval4 (11.04%)`，冻结门控 `pi_trans_frozen=0.227 / 0.265` 创系列最低；
+  - **关键归因（60 轮一阶段过拟合）**：Ground 一阶段在 Ep 34~39 达到最佳（Ep 39 `VAL full 8.83% / VAL_rand25 8.07%` 优于 `PCM6v2` 40 ep 的 `9.58% / 8.27%`），40→59 轮严重过拟合（`VAL full` 恶化至 `11.35%`，`S2 m2_building2 rand0 35.48%`），导致 `full=7.28%`、`match25=10.86%`。
+- [x] **跑完严格冻结协议 `40+40` 版 `--preset PCM7`（`pcm7_40_40_ground_s1/s2_gpu4_s0`，GPU 4 L40S，原生 `bs=32`）**：归档至 [Result.md](Result.md) 第 17 节，精确解开 `nll_s0` 真实作用：
+  - 消除过拟合后全面反弹（`full 6.53%` / 4 序列 `8.24%`、`learned 9.39% @ 29.50%`、`match25 10.36% @ 22.81%`、`match10 12.49% @ 9.07%` 胜 `rand10 12.68%`），且 **`m3_occlusion01` 刷新全项目最低 `11.18%~11.36%`、`m3_varyingillu01` 达 `5.11%`**；
+  - 但对比同 `40+40` 的 `PCM6v2`（`rand0 14.39%`, `b2=21.07%`）显著落后——代码核查确认 `pose0_nll` 对 `pose0` 与 `h0_top` 均已 `.detach()`，移除 `U_pose0` 并未拿走主干梯度，而是因单种子 RNG 流 / `grad_clip` / 硬件环境差异落入“**M3 极强（`vi r2_imu=+0.861`）而 M2 纯惯性坍塌（`s2 r2_imu=-0.635`, `b2/s2 rand0=33.55%/26.68%`）**”的单种子局部极小，叠加更高视觉增益与 `m2_building2` 仅 `18.92%` 用量，拉低了主表精度。
+- [x] **复用 `PCM6v2` Stage 1 训练 `PCM7` Stage 2（seed 0）**：`full 5.42%`、`learned 7.05±0.25% @ 29.59%`、`match25 7.52% @ 24.46%`、`match10 9.71% @ 9.22%`，见 [Result.md](Result.md) 第 18 节。
+
+---
+
+## 7. 后续论文定稿实验（待主方案锁死后执行）
+
+- [x] 地面多随机种子复验（`PCM7` 40+40，seed 0、1、2），完整评测与跨训练种子统计见 [Result.md](Result.md) 第 19 节。
+- [x] 启动并验收 `PCM7v2` 地面 Stage 2 配对消融。复用 `PCM7` seed 1 的 Stage 1，关闭 `1/dist²`，保留 `win_drift`。本地与 `gpu-ly` 各通过 88 项测试。北京时间 `2026-12-03 04:08:23`，`gpu-ly` GPU 0 上的 `pcm7v2_s2_gpu0` 通过 `ep 0 iter 20/486` 的启动检查，验收记录为 `results/pcm7v2_s2_from_7s1_gpu0_s1/startup_acceptance.json`。
+- [x] 归档 `PCM7v2` 消融训练和评测结果（`pcm7v2_s2_from_7s1_gpu0_s1`，见 [Result.md](Result.md) 第 20 节）：同 `seed 1` S1 下全面超越 `PCM7`（`learned 6.86% @ 29.08%`、`match25 6.77% @ 26.54%` 胜同主干 `interval4 7.82%`、`match10 8.32% @ 10.58%` 胜 `rand10 9.87%`），确认地面与 KITTI 统一采用 `PCM7v2`。
+- [ ] 补齐地面 `PCM7v2` Stage 2 另两个种子（`seed 0 / 2`）以汇总跨 3 种子 `mean ± std`（待有空卡时直接复用既有 S1，每种子约 3.5h）
 - [ ] 实测计算开销与真实推理延迟（`tools/profile_cost.py`）
+- [x] KITTI 数据准备（10 条序列，22,400 张左目图像、IMU 与位姿）。`gpu-ly:/home/ubuntu/dataset/lp/KITTI` 及软链 `data/data_kitti` 均通过清单校验，本地副本已清理。
 - [ ] KITTI 跨数据集对照验证（如论文需要）

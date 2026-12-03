@@ -75,25 +75,46 @@ class CallPolicy(nn.Module):
 class RiskBucketPolicy(nn.Module):
     """Accumulate positive risk until the visual-call policy resets the bucket."""
 
-    def __init__(self, input_mode, r_min, alpha_init, use_layernorm=True):
+    def __init__(self, input_mode, r_min, alpha_init, use_layernorm=True, s0_residual=False):
         super().__init__()
-        self.use_motion = input_mode == 's0_motion'
+        self.motion_only = input_mode == 'motion_only'
+        self.use_motion = input_mode in ('s0_motion', 'motion_only')
+        self.s0_residual = False if self.motion_only else bool(s0_residual)
         self.r_min = r_min
         if not math.isfinite(r_min) or r_min <= 0:
             raise ValueError('--risk_r_min must be finite and positive')
         if not math.isfinite(alpha_init) or alpha_init <= 0:
             raise ValueError('--risk_alpha_init must be finite and positive')
-        in_dim = 9 if self.use_motion else 7
-        layers = [nn.LayerNorm(in_dim)] if use_layernorm else []
-        layers.extend([nn.Linear(in_dim, 32), nn.LeakyReLU(0.1), nn.Linear(32, 1)])
-        self.net = nn.Sequential(*layers)
+        if self.motion_only:
+            self.net = nn.Sequential(nn.Linear(3, 32), nn.LeakyReLU(0.1), nn.Linear(32, 1))
+        elif self.s0_residual:
+            if not self.use_motion:
+                raise ValueError('--policy_s0_residual requires --policy_input_mode s0_motion')
+            self.net = nn.Sequential(nn.Linear(3, 32), nn.LeakyReLU(0.1), nn.Linear(32, 1))
+            self.s0_net = nn.Sequential(nn.Linear(6, 16), nn.LeakyReLU(0.1), nn.Linear(16, 1))
+            nn.init.normal_(self.s0_net[-1].weight, std=0.01)
+            nn.init.zeros_(self.s0_net[-1].bias)
+            self.s0_scale_raw = nn.Parameter(torch.tensor(_inv_softplus(0.05)))
+        else:
+            in_dim = 9 if self.use_motion else 7
+            layers = [nn.LayerNorm(in_dim)] if use_layernorm else []
+            layers.extend([nn.Linear(in_dim, 32), nn.LeakyReLU(0.1), nn.Linear(32, 1)])
+            self.net = nn.Sequential(*layers)
         nn.init.normal_(self.net[-1].weight, std=0.01)
         nn.init.constant_(self.net[-1].bias, _inv_softplus(max(0.25 - r_min, 1e-6)))
         self.alpha_raw = nn.Parameter(torch.tensor(_inv_softplus(alpha_init) if alpha_init < 20 else alpha_init))
         self.theta_raw = nn.Parameter(torch.tensor(_inv_softplus(1.0)))
 
     def forward(self, features, p_still, risk):
-        delta = (1.0 - p_still.detach()) * F.softplus(self.net(features.detach())) + self.r_min
+        feat = features.detach()
+        if self.s0_residual:
+            base = F.softplus(self.net(feat[..., 6:]))
+            s0_pos = F.relu(feat[..., :6])
+            surge_raw = self.s0_net(s0_pos) - self.s0_net(torch.zeros_like(s0_pos))
+            surge = F.softplus(self.s0_scale_raw) * F.relu(surge_raw)
+            delta = (1.0 - p_still.detach()) * (base + surge) + self.r_min
+        else:
+            delta = (1.0 - p_still.detach()) * F.softplus(self.net(feat)) + self.r_min
         risk_now = risk + delta
         call_logit = F.softplus(self.alpha_raw) * (risk_now - F.softplus(self.theta_raw))
         return torch.cat([call_logit, torch.zeros_like(call_logit)], dim=-1), risk_now
@@ -141,8 +162,9 @@ class PCMVIO(nn.Module):
         self.PCM_net.reset_heads()
         if risk_policy:
             use_ln = getattr(opt, 'policy_s0_norm', 'none') == 'none'
+            s0_res = bool(getattr(opt, 'policy_s0_residual', False))
             self.Policy_net = RiskBucketPolicy(opt.policy_input_mode, opt.risk_r_min, opt.risk_alpha_init,
-                                               use_layernorm=use_ln)
+                                               use_layernorm=use_ln, s0_residual=s0_res)
 
     # ------------------------------------------------------------------ encoders
     def encode_visual_pair(self, pair):
@@ -252,11 +274,15 @@ class PCMVIO(nn.Module):
 
     def _risk_step(self, ib, s0, p_still, risk):
         with torch.no_grad():
-            signal = self._policy_signal(ib, s0)
-            if self.Policy_net.use_motion:
+            if self.Policy_net.motion_only:
                 rot, trans, _ = self.PCM_net.readout(ib['z_hat'])
-                signal = torch.cat([signal, rot.norm(dim=-1, keepdim=True), trans.norm(dim=-1, keepdim=True)], -1)
-            features = torch.cat([signal, p_still], dim=-1)
+                features = torch.cat([rot.norm(dim=-1, keepdim=True), trans.norm(dim=-1, keepdim=True), p_still], -1)
+            else:
+                signal = self._policy_signal(ib, s0)
+                if self.Policy_net.use_motion:
+                    rot, trans, _ = self.PCM_net.readout(ib['z_hat'])
+                    signal = torch.cat([signal, rot.norm(dim=-1, keepdim=True), trans.norm(dim=-1, keepdim=True)], -1)
+                features = torch.cat([signal, p_still], dim=-1)
         return self.Policy_net(features, p_still, risk)
 
     def _max_skip_reached(self, elapsed):
@@ -493,15 +519,15 @@ PCM12_SNAPSHOT = '/root/VIO/snapshot_pcm12_20261111'     # PCM v1 / v2: presets 
 
 
 def build_model(opt):
-    """Build PCMVIO from PCM v3..v6 options."""
+    """Build PCMVIO from PCM v3..v7 options."""
     fusion = getattr(opt, 'fusion', None)
     if fusion != 'pcm':
         raise ValueError(f"preset {getattr(opt, 'preset', '?')} (fusion={fusion}) is an older design that this code no "
                          f"longer serves; evaluate its checkpoints with the frozen snapshot: cd {LEGACY_SNAPSHOT} && "
                          f"python test_crvio.py --ckpt <checkpoint> ...")
     version = getattr(opt, 'pcm_version', None)
-    if version not in (3, 4, 5, 6):
+    if version not in (3, 4, 5, 6, 7):
         raise ValueError(f"preset {getattr(opt, 'preset', '?')} is PCM v1 / v2 (pcm_version={version}); this code builds "
-                         f"PCM v3..v6 only. Evaluate old PCM / PCMC checkpoints with the snapshot: cd {PCM12_SNAPSHOT} && "
+                         f"PCM v3..v7 only. Evaluate old PCM / PCMC checkpoints with the snapshot: cd {PCM12_SNAPSHOT} && "
                          f"python test_crvio.py --ckpt <checkpoint> ...")
     return PCMVIO(opt)

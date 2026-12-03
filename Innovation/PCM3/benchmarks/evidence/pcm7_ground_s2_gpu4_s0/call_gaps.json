@@ -1,0 +1,74 @@
+{
+  "results/pcm7_ground_s2_gpu4_s0_benchmark_learned/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 450,
+    "gap1_pct": 7.349665924276169,
+    "max_gap": 8
+  },
+  "results/pcm7_ground_s2_gpu4_s0_benchmark_learned/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 616,
+    "gap1_pct": 8.94308943089431,
+    "max_gap": 9
+  },
+  "results/pcm7_ground_s2_gpu4_s0_benchmark_learned/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 693,
+    "gap1_pct": 10.260115606936417,
+    "max_gap": 7
+  },
+  "results/pcm7_ground_s2_gpu4_s0_benchmark_learned/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 700,
+    "gap1_pct": 7.725321888412018,
+    "max_gap": 14
+  },
+  "results/pcm7_ground_s2_gpu4_s0_benchmark_match25/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 352,
+    "gap1_pct": 0.0,
+    "max_gap": 7
+  },
+  "results/pcm7_ground_s2_gpu4_s0_benchmark_match25/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 517,
+    "gap1_pct": 0.0,
+    "max_gap": 15
+  },
+  "results/pcm7_ground_s2_gpu4_s0_benchmark_match25/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 572,
+    "gap1_pct": 0.0,
+    "max_gap": 10
+  },
+  "results/pcm7_ground_s2_gpu4_s0_benchmark_match25/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 575,
+    "gap1_pct": 0.0,
+    "max_gap": 20
+  },
+  "results/pcm7_ground_s2_gpu4_s0_benchmark_match10/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 137,
+    "gap1_pct": 0.0,
+    "max_gap": 18
+  },
+  "results/pcm7_ground_s2_gpu4_s0_benchmark_match10/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 203,
+    "gap1_pct": 0.0,
+    "max_gap": 35
+  },
+  "results/pcm7_ground_s2_gpu4_s0_benchmark_match10/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 223,
+    "gap1_pct": 0.0,
+    "max_gap": 15
+  },
+  "results/pcm7_ground_s2_gpu4_s0_benchmark_match10/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 227,
+    "gap1_pct": 0.0,
+    "max_gap": 45
+  }
+}

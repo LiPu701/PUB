@@ -35,6 +35,14 @@ def test_protocol_rejects_training_on_validation_and_untrained_policy():
                         spec, True, PROTOCOL)
     validate_checkpoint(dict(ck, stage=2, opt={**ck['opt'], 'pcm_version': 6, 'use_policy': True}),
                         spec, True, PROTOCOL)
+    validate_checkpoint(dict(ck, stage=2, opt={**ck['opt'], 'pcm_version': 7, 'use_policy': True}),
+                        spec, True, PROTOCOL)
+    ck_custom_s1 = dict(ck, stage=1, epoch=59, opt={**ck['opt'], 'pcm_version': 7, 'epochs_stage1': 60})
+    with pytest.raises(ValueError, match='final epoch'):
+        validate_checkpoint(ck_custom_s1, spec, False, PROTOCOL)
+    validate_checkpoint(ck_custom_s1, spec, False, PROTOCOL, allow_custom_epochs=True)
+    with pytest.raises(ValueError, match='final epoch'):
+        validate_checkpoint(dict(ck_custom_s1, epoch=58), spec, False, PROTOCOL, allow_custom_epochs=True)
     with pytest.raises(ValueError, match='stage-2'):
         validate_checkpoint(ck, spec, True, PROTOCOL)
     bad = copy.deepcopy(ck)

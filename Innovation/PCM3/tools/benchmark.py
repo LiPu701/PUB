@@ -55,10 +55,10 @@ def summarize(payload, spec):
     }
 
 
-def validate_checkpoint(ckpt, spec, policy, protocol):
+def validate_checkpoint(ckpt, spec, policy, protocol, allow_custom_epochs=False):
     opt = ckpt['opt']
-    if opt.get('pcm_version') not in (3, 4, 5, 6):
-        raise ValueError('This suite accepts PCM v3..v6 checkpoints only')
+    if opt.get('pcm_version') not in (3, 4, 5, 6, 7):
+        raise ValueError('This suite accepts PCM v3..v7 checkpoints only')
     for key, expected in [('train_seq', spec['train']), ('val_seq', spec['val']), ('test_seq', spec['test'])]:
         if list(opt[key]) != expected:
             raise ValueError(f'{key} differs from frozen protocol: {opt[key]} != {expected}')
@@ -69,7 +69,8 @@ def validate_checkpoint(ckpt, spec, policy, protocol):
     if not math.isclose(opt['dt'], spec['dt'], abs_tol=1e-8):
         raise ValueError('checkpoint frame interval differs from dataset protocol')
     stage = ckpt['stage']
-    if stage not in (1, 2) or ckpt['epoch'] != spec[f'stage{stage}_epochs'] - 1:
+    expected_epochs = opt.get(f'epochs_stage{stage}', spec[f'stage{stage}_epochs']) if allow_custom_epochs else spec[f'stage{stage}_epochs']
+    if stage not in (1, 2) or ckpt['epoch'] != expected_epochs - 1:
         raise ValueError('benchmark requires the final epoch of the declared stage')
     if policy and (stage != 2 or not opt.get('use_policy')):
         raise ValueError('--include-policy requires a trained stage-2 policy')
@@ -111,6 +112,8 @@ def main():
                    help='extra threshold-calibrated usage targets (%%) to evaluate when --include-policy is set')
     p.add_argument('--policy_signal', choices=['full', 'zero'],
                    help='override the learned and calibrated policies for an uncertainty ablation')
+    p.add_argument('--allow-custom-epochs', action='store_true',
+                   help='validate final epoch against opt[epochs_stage{stage}] instead of frozen protocol epochs')
     p.add_argument('--dry-run', action='store_true')
     args = p.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.name):
@@ -136,7 +139,7 @@ def main():
     import torch
     ckpt_path = Path(args.ckpt).resolve()
     ckpt = torch.load(ckpt_path, map_location='cpu', weights_only=False)
-    validate_checkpoint(ckpt, spec, args.include_policy, protocol)
+    validate_checkpoint(ckpt, spec, args.include_policy, protocol, allow_custom_epochs=args.allow_custom_epochs)
     suite = ROOT / 'results' / args.name
     for path in [suite] + [ROOT / 'results' / n for _, n, _ in jobs]:
         if path.exists():

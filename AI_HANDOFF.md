@@ -1,127 +1,259 @@
-# AI 交接文档（AI_HANDOFF.md）
+# PCM-VIO 多任务交接文档（AI 执行指南）
 
-> **更新时间**：2026-11-29 19:20（Asia/Shanghai）
-> **用途**：供新对话的 AI 快速接手本项目全部上下文、正在云端运行的 `PCM6v2` 训练任务、历史实验结论、代码/Git 状态与下一步验收及论文定稿流程。详细实验数据见 [Result.md](Result.md)，待办路线见 [ToDo.md](ToDo.md)。
-
----
-
-## 1. 必须遵守的硬性规范
-
-1. **沟通风格**（见 `README.md`）：`Do not send optional commentary!`，回复简洁、直接、基于实测数据，不发多余客套；用中文沟通，必要时用通俗类比解释机制。
-2. **实验室服务器规范**（`gpu-ly`）：
-   - **每次实验严格仅限使用 1 张 GPU**：务必同时设置 `CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=<物理卡号>`，脚本内传 `--gpu 0`。
-   - **所有训练必须在 `tmux` 中运行**，严禁触碰 `/home/ubuntu/dataset/` 下他人目录（仅操作 `/home/ubuntu/dataset/lp/`）。
-   - **多用户共享显存**：启动前必查 `nvidia-smi`，如需限额使用 `--max_vram_gb` 并在启动后 25 秒实测 `nvidia-smi` 确认无物理 OOM。
-3. **Google Cloud 费用安全规范**：
-   - 用户 GCP 账号有 **\$310 赠金**（已升级且 `GPUS_ALL_REGIONS = 1.0`、`us-central1 NVIDIA_L4_GPUS = 1.0`）。
-   - 当前 `pcm6v2-l4` 的脚本已配置**跑完自动 `sudo poweroff`** 停 GPU/CPU 计费；**拿回结果前切勿删除虚拟机（Delete），拿完所有权重与 JSON 确认无误后务必提醒用户 Delete 实例以停止约 \$0.5/天的持久化磁盘费**。
-4. **代码与评测公平性红线**：
-   - 保持 `--preset PCM3 / PCM4 / PCM5 / PCM6` 旧 checkpoint 与单测 **100% 向下兼容**；不要改动 `PCM_net.gate_params()` 的推理逻辑（`tools/pcm_diag.py` 与单测靠 `gate_a.fill_(-1e4)` 测 `all_rejected`）。
-   - 保持 `Innovation/PCM3/benchmarks/protocol_v1.json` 冻结不变（额外阈值如 `match10` 通过 `--extra-match 10` 传入）。
-   - 本地 `git status` 中 `D IMPROVE.md` 为用户主动删除，**提交时切勿暂存或恢复 `IMPROVE.md`**。
+- **交接生成时间**：2026-12-03 01:25 (Asia/Shanghai)
+- **本地仓库根目录**：`D:\Pub`（主创新代码：`D:\Pub\Innovation\PCM3`，Baseline 对照代码：`D:\Pub\BaseLine\BaseLine_Code`）
+- **远端训练服务器**：SSH 别名 `gpu-ly`
+  - 代码目录：`/home/ubuntu/VIO/Innovation/PCM3`
+  - 个人数据目录：`/home/ubuntu/dataset/lp`（3.9 TB 空闲）
+  - Python 解释器：`/opt/anaconda3/bin/python`
+  - 硬件环境：5× NVIDIA L40S (46 GB)，容器有效 CPU 配额约 3.3–4 核（单任务约 5.3 min/ep，双任务并行约 10 min/ep）
 
 ---
 
-## 2. 正在运行的核心任务（接手后首要跟进）
+## 一、你的四项核心任务（按序/并行推进，全部完成后即停止）
 
-### 2.1 GCP 虚拟机 `pcm6v2-l4` 实时运行详情
-- **GCP 项目与实例**：
-  - Project ID：`project-6fa160f7-235a-4039-908`（控制台左上角名称 `My First Project`；注意不要停在组织层 `saltymoon036-org`）
-  - 实例名 / 区域：`pcm6v2-l4` / `us-central1-a`
-  - 机型与镜像：`g2-standard-8`（**1× NVIDIA L4 24 GB**、8 vCPU、32 GB RAM、150 GB 持久化盘），镜像 `pytorch-2-9-cu129-ubuntu-2404-nvidia-580`（`/usr/bin/python3`，PyTorch `2.9.1+cu129`，`bf16=True`）
-  - 网络合规：因组织策略 `constraints/compute.vmExternalIpAccess` 禁止 VM 分配公网 IP，采用 **`--no-address` + IAP 隧道 SSH + Cloud NAT（`nat-router-usc1` / `nat-cfg-usc1`）**。
-- **正在跑的流水线（`tmux` 会话 `pcm6v2_full_l4`）**：
-  - 启动时间：**2026-11-29 17:04+08:00**；17:11 实测稳定满速运行（L4 利用率 **`100%`**，显存 **`13.7 / 23.0 GiB`**，原生 `batch_size=32`，每轮约 **7.5 分钟**）。
-  - 自动串行三段完整实验 + 自动关机停费（`SECONDS > 300` 退出时 `sync && sudo poweroff`）：
-    1. **`pcm6v2_ground_s1_l4_s0`**（Stage 1, 40 ep + benchmark + `pcm_diag`）— 预计 **11-29 ~22:30** 完成
-    2. **`pcm6v2_ground_s2_l4_s0`**（Stage 2 @ `target_usage=0.25`, 40 ep, `fe=10`, `est_lr_after_freeze=True` + 含 `match10` 主矩阵 + `s0=0` 消融 + `call_gaps` + `pcm_diag`）— 预计 **11-30 ~04:30** 完成
-    3. **`pcm6v2_ground_s2_u10_l4_s0`**（Stage 2 @ `target_usage=0.10`, 40 ep 复用 S1 权重 + 含 `match10` 主矩阵 + `s0=0` 消融 + `call_gaps`）— 预计 **11-30 ~10:00** 完成
-  - 预计总耗时约 **17～18 小时**，总费用约 **\$16**（赠金抵扣，GCP Billing 报表正常延迟数小时显示）。
-- **结果持久化保存位置（虚拟机关机后 100% 保留在 150 GB 盘上）**：
-  - 总状态与日志：`~/work/PCM3/results/pcm6v2_ground_full_l4_s0/{status.txt, pipeline.log, launch.sh}`
-  - Stage 1：`~/work/PCM3/results/pcm6v2_ground_s1_l4_s0/{checkpoints/stage1_last.pth, diag_last.json, train.log}` 及 `_benchmark/{summary.json, manifest.json}`
-  - Stage 2 (25%)：`~/work/PCM3/results/pcm6v2_ground_s2_l4_s0/{checkpoints/stage2_last.pth, call_gaps.json, diag_last.json, train.log}` 及 `_benchmark/`、`_zero_benchmark/`
-  - Stage 2 (10%)：`~/work/PCM3/results/pcm6v2_ground_s2_u10_l4_s0/{checkpoints/stage2_last.pth, call_gaps.json, train.log}` 及 `_benchmark/`、`_zero_benchmark/`
+1. **任务 1：等待 KITTI 数据选择性下载完成**
+   - 本地后台任务正在从官方 AWS S3 选择性拉取 10 条序列左目 `image_2` 至 `D:\Pub\data_kitti\`。
+2. **任务 2：SSH 上传 KITTI 至服务器 `/home/ubuntu/dataset/lp/KITTI`，校验无误后删除本地数据**
+   - 上传至 `gpu-ly:/home/ubuntu/dataset/lp/KITTI`（禁止嵌套成 `KITTI/data_kitti/`）。
+   - 更新软链 `/home/ubuntu/VIO/Innovation/PCM3/data/data_kitti -> /home/ubuntu/dataset/lp/KITTI`。
+   - 运行远端 `tools/verify_data.py` 校验 `exit=0` 确认服务端数据 100% 齐全后，**再删除本地 `D:\Pub\data_kitti`**。
+3. **任务 3：等待服务器 GPU 0 与 GPU 1 跑完并本地归档**
+   - 等待 `pcm7_40_40_s2_gpu0`（GPU 0，seed 2）与 `pcm7_40_40_s1_gpu1`（GPU 1，seed 1）两项 Stage 2 训练 + 评测 + 诊断全部完成（`status.txt` 为 `exit=0 phase=complete`）。
+   - 将 GPU 1（`seed 1` S1+S2）、GPU 0（`seed 2` S1+S2）以及已完成的 GPU 4（`pcm7_s2_from_6v2s1_gpu4_s0`）的结果拉回本地 `D:\Pub\Innovation\PCM3\benchmarks\evidence\`，并更新 `D:\Pub\Result.md` 与 `D:\Pub\ToDo.md`。
+4. **任务 4：实现 `PCM7v2`（去 `1/dist²` 权重、保留 `win_drift`）并在 GPU 0 启动地面二阶段消融（不用等跑完）**
+   - 修改本地代码与单元测试 → 本地/远端跑通 `pytest` → 在确认空闲的 **GPU 0** 上用 `tmux` 启动 `PCM7v2` 地面 Stage 2 消融训练 → 确认训练顺利起步（日志出现 `policy_dist_weight: false` 且跑过 `ep 0 iter 20` 有限 loss、GPU 0 显存正常）后，**立即停止追踪，并向用户汇报**，不等待训练完成。
 
-### 2.2 常用 GCP 巡检与取回命令（用户在浏览器 Cloud Shell 执行）
-- **查看实时进度（不影响后台 `tmux`）**：
-  ```bash
-  gcloud compute ssh pcm6v2-l4 --zone=us-central1-a --tunnel-through-iap --command="
-  echo '=== STATUS ===' && cat ~/work/PCM3/results/pcm6v2_ground_full_l4_s0/status.txt
-  echo '=== GPU ===' && nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv
-  echo '=== LOG TAIL ===' && tail -n 5 ~/work/PCM3/results/pcm6v2_ground_s1_l4_s0/train.log ~/work/PCM3/results/pcm6v2_ground_s2_l4_s0/train.log ~/work/PCM3/results/pcm6v2_ground_s2_u10_l4_s0/train.log 2>/dev/null
-  "
+---
+
+## 二、硬性红线与 Shell / 环境注意事项
+
+### 1. 绝对禁止事项
+- **禁止触碰或恢复 `D:\Pub\IMPROVE.md`**：该文件已刻意删除，不要创建或恢复。
+- **禁止触碰他人数据目录**：远端 `/home/ubuntu/dataset/` 下只允许操作 `/home/ubuntu/dataset/lp/`。
+- **禁止未经授权提交/推送 Git**：除非用户明确要求，不要执行 `git commit` 或 `git push`。
+- **严格单卡 GPU 隔离**：在 `gpu-ly` 上运行任何训练或评测脚本，必须设置 `CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=<物理GPU号>` 且 CLI 传 `--gpu 0`。启动前务必先跑 `nvidia-smi` 确认目标卡空闲（注：截至交接时 GPU 2/3/4 均有其他用户或历史进程显存占用，仅等 GPU 0/1 跑完释放后使用 GPU 0）。
+
+### 2. Shell 与网络注意点
+- **本地 Shell 为 Windows PowerShell 5.1**：不要使用 `&&` / `||`，改用 `;` 并检查 `$LASTEXITCODE`；不要使用 Linux 的 `head`/`tail`/`grep`/`rm -rf`。
+- **PowerShell → SSH 传脚本防坑**：向 `ssh gpu-ly bash -s` 管道传多行脚本时务必剥离 `\r`（CRLF → LF），且不要在 PowerShell 双引号字符串内裸写远端管道 `|` 或未转义双引号。
+- **网络限制**：`gpu-ly` 无法直连 `s3.eu-central-1.amazonaws.com:443`（超时），这也是 KITTI 必须在本地通过 HTTP Range 拉取后再 `tar | ssh` 上传的原因。
+
+---
+
+## 三、研究背景与代码现状
+
+### 1. 模型与实验演进脉络
+- `PCM3 -> PCM4 -> PCM5`（引入 `RiskBucketPolicy` 累积风险桶与 `policy_rel_drift=True`）`-> PCM6 / PCM6v2`（解耦门控 `L_gain / L_gate` + `gate_a_min=2.5` + `est_lr_after_freeze=True`）`-> PCM7`（移除无效且增噪的 `U_pose0`，策略改用纯 `motion_only` 3 维无量纲输入 `[||rot||, ||trans||, p_still]`）。
+
+### 2. 为什么需要 `PCM7v2`（二阶段去除 `1/dist²` 权重消融）
+在 `D:\Pub\Innovation\PCM3\crvio\losses.py` 第 50–63 行的 `stage2_loss` 中，`policy_rel_drift=True` 把两件事捆在了一起：
+1. **窗口路程倒数平方倍率 `weight`**：
+   ```python
+   dist = window_gt[..., 3:].norm(dim=-1).sum(dim=1).clamp_min(opt.policy_dist_floor)
+   weight = ((steps * opt.b_d) / dist).clamp(max=5.0).square()
+   select = (weight[:, None] * selected_loss[:, k:]).mean()
+   ...
+   win_drift = (weight * drift / steps).mean()
+   ```
+2. **窗口终点累计漂移损失 `win_drift`**（惩罚 9 步误差向量和的平方，抓同向系统漂移）。
+
+- **问题根源**：`1/dist²` 在地面速度范围窄（`0.4–1.0 m/s`）时倍率差约 4×，看似有效；但推广到 KITTI（`0–22 m/s`）时，慢速挪车窗会顶到 `5² = 25`，高速直行窗降到 `~0.11–0.15`，导致慢速窗与高速窗权重比高达 **170–200 倍**，且把不随速度缩小的 `100 * angle_MSE` 一并放大 25 倍，教出“慢速拼命看图、高速闭眼盲开”的反直觉策略。
+- **学术公平原则**：不允许“地面开 `1/dist²`、KITTI 关 `1/dist²`”搞两套标准。因此需要做 **PCM7v2**：**在两个数据集上统一去掉 `1/dist²` 权重，但完整保留 `win_drift`**（该改动 **100% 仅影响 Stage 2 策略损失**，所有 Stage 1 权重可 100% 复用）。先在地面验证去掉 `1/dist²` 后表现如何。
+
+### 3. 本地仓库当前未提交改动（`git status --short`）
+- 修改：`Innovation/PCM3/crvio/config.py`、`crvio/vio.py`、`train_crvio.py`、`tools/benchmark.py`、`tests/test_pcm.py`、`tests/test_benchmark.py`、`Result.md`、`ToDo.md`（以及已删除 `IMPROVE.md`）。
+- 未跟踪证据目录：`Innovation/PCM3/benchmarks/evidence/` 下新增 `pcm6v4_fast_gpu1_s0`、`pcm7_ground_s1_gpu4_s0`、`pcm7_ground_s2_gpu4_s0`、`pcm7_40_40_ground_s1_gpu4_s0`、`pcm7_40_40_ground_s2_gpu4_s0`；临时目录 `data_kitti/`、`gcp_upload/`。
+
+---
+
+## 四、各工作流截至交接时的实时进度（2026-12-03 01:25 CST）
+
+### A. KITTI 选择性下载与上传（本地任务 `task-911`）
+- **下载脚本**：`C:\Users\李菩\.gemini\antigravity\brain\f702de4c-9ba2-439c-ab15-a455b131fa29\scratch\fetch_kitti_selective.py`（支持 100% 断点续传，只下载 10 条指定序列 `00,01,02,04,05,06,07,08,09,10` 的左目 `image_2`，共 `22,400` PNG / `16.98 GiB`；`imus/*.mat` 与 `poses/*.txt` 已提取在 `D:\Pub\data_kitti\`）。
+- **任务日志**：`C:\Users\李菩\.gemini\antigravity\brain\f702de4c-9ba2-439c-ab15-a455b131fa29\.system_generated\tasks\task-911.log`
+- **01:23 最新进度**：`14,563 / 22,400` 文件（`11.14 / 16.98 GiB`，`3.52 MB/s`，预计 ~01:55 下完，随后该脚本链会跑 `verify_data.py` 并通过 `tar | ssh` 上传）。
+- **⚠️ 关键注意点**：原 `task-911` 命令链中写的远端上传目录是 `/home/ubuntu/dataset/lp/data_kitti`，且**不会删本地 `D:\Pub\data_kitti`**！你接手后必须先检查其状态再做后续收尾（见下文任务 1/2 步骤）。
+
+### B. 服务器端 `PCM7` 训练与已完成待归档实验（`gpu-ly`）
+
+| 实验 / 进程 | `tmux` 会话 | 物理 GPU | 截至 01:25 状态 | 结果与总控路径（相对 `/home/ubuntu/VIO/Innovation/PCM3`） |
+| --- | --- | --- | --- | --- |
+| `PCM6v2 S1 -> PCM7 S2` (seed 0) | 已结束 | GPU 4 | **已完成待本地归档** (`2026-12-02T20:21:31+08:00 exit=0 phase=complete`)<br>`full 5.42%`, `rand25 8.04%`, `interval4 7.14%`, `learned 7.05±0.25% @ 29.59%`, `match25 7.52% @ 24.46%` (3/4 序列胜 `interval4`), `match10 9.71% @ 9.22%` | `results/pcm7_s2_from_6v2s1_gpu4_s0/`<br>`results/pcm7_s2_from_6v2s1_gpu4_s0_benchmark/` |
+| `PCM7 40+40` (seed 1) | `pcm7_40_40_s1_gpu1` | GPU 1 | **S1 已完** (`full=6.19%`, `rand25=9.12%`, `rand0=19.40%`, 历史最佳 S1)<br>**S2 运行中**：`ep 30 / 39`（预计 ~04:00 AM 连带 benchmark/diag 全完） | 总控：`results/pcm7_40_40_ground_full_gpu1_s1/`<br>S1：`results/pcm7_40_40_ground_s1_gpu1_s1{,_benchmark}/`<br>S2：`results/pcm7_40_40_ground_s2_gpu1_s1{,_benchmark}/` |
+| `PCM7 40+40` (seed 2) | `pcm7_40_40_s2_gpu0` | GPU 0 | **S1 已完** (`full=8.53%`, `rand25=11.20%`, `rand0=17.71%`)<br>**S2 运行中**：`ep 30 / 39`（预计 ~04:00 AM 连带 benchmark/diag 全完） | 总控：`results/pcm7_40_40_ground_full_gpu0_s2/`<br>S1：`results/pcm7_40_40_ground_s1_gpu0_s2{,_benchmark}/`<br>S2：`results/pcm7_40_40_ground_s2_gpu0_s2{,_benchmark}/` |
+
+---
+
+## 五、四项任务详细操作手册
+
+### 任务 1 & 任务 2：KITTI 下载 → 上传 `/home/ubuntu/dataset/lp/KITTI` → 校验 → 删本地
+
+1. **检查原后台任务 `task-911` 是否仍在运行**（切勿重复开启两个下载进程）：
+   ```powershell
+   Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Select-Object ProcessId, CommandLine
+   Get-Content -Tail 15 "C:\Users\李菩\.gemini\antigravity\brain\f702de4c-9ba2-439c-ab15-a455b131fa29\.system_generated\tasks\task-911.log"
+   ```
+   - 若正在跑：等待它跑完。注意查看日志末尾是停在了上传完成，还是中途断线。
+   - 若已中途退出：用以下断点续传命令补齐剩余 PNG 并删临时索引：
+     ```powershell
+     python "C:\Users\李菩\.gemini\antigravity\brain\f702de4c-9ba2-439c-ab15-a455b131fa29\scratch\fetch_kitti_selective.py" --workers 12
+     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+     Remove-Item -Force -ErrorAction SilentlyContinue "D:\Pub\data_kitti\.kitti_zip_index.json"
+     python "D:\Pub\Innovation\PCM3\tools\verify_data.py" --data-dir "D:\Pub\data_kitti" --manifest "D:\Pub\Innovation\PCM3\benchmarks\data\kitti.json"
+     ```
+
+2. **确保服务器端落盘在 `/home/ubuntu/dataset/lp/KITTI` 并校验齐全**：
+   - **情况 A（如果 `task-911` 已经把数据传到了 `/home/ubuntu/dataset/lp/data_kitti`）**：
+     登录服务器直接重命名为 `/home/ubuntu/dataset/lp/KITTI`、重建软链并验证：
+     ```bash
+     ssh gpu-ly 'set -euo pipefail
+       if [ -d /home/ubuntu/dataset/lp/data_kitti ] && [ ! -e /home/ubuntu/dataset/lp/KITTI ]; then
+         mv /home/ubuntu/dataset/lp/data_kitti /home/ubuntu/dataset/lp/KITTI
+       fi
+       ln -sfn /home/ubuntu/dataset/lp/KITTI /home/ubuntu/VIO/Innovation/PCM3/data/data_kitti
+       /opt/anaconda3/bin/python /home/ubuntu/VIO/Innovation/PCM3/tools/verify_data.py --data-dir /home/ubuntu/dataset/lp/KITTI --manifest /home/ubuntu/VIO/Innovation/PCM3/benchmarks/data/kitti.json
+       /opt/anaconda3/bin/python /home/ubuntu/VIO/Innovation/PCM3/tools/verify_data.py --data-dir /home/ubuntu/VIO/Innovation/PCM3/data/data_kitti --manifest /home/ubuntu/VIO/Innovation/PCM3/benchmarks/data/kitti.json'
+     ```
+   - **情况 B（如果还没上传或传了一半失败）**：
+     本地校验通过、且清理掉 `D:\Pub\data_kitti\.kitti_zip_index.json` 后，用 `tar | ssh` 直接流式解包进 `/home/ubuntu/dataset/lp/KITTI`（注意用 `--strip-components=1` 防止出现 `KITTI/data_kitti/` 嵌套）：
+     ```powershell
+     tar -cf - -C "D:\Pub" data_kitti | ssh gpu-ly "set -euo pipefail; mkdir -p /home/ubuntu/dataset/lp/KITTI; tar -xf - -C /home/ubuntu/dataset/lp/KITTI --strip-components=1; ln -sfn /home/ubuntu/dataset/lp/KITTI /home/ubuntu/VIO/Innovation/PCM3/data/data_kitti; /opt/anaconda3/bin/python /home/ubuntu/VIO/Innovation/PCM3/tools/verify_data.py --data-dir /home/ubuntu/dataset/lp/KITTI --manifest /home/ubuntu/VIO/Innovation/PCM3/benchmarks/data/kitti.json"
+     ```
+   - **额外核对**：确认 `/home/ubuntu/dataset/lp/KITTI` 下直接包含 `sequences/`、`imus/`、`poses/`，且无多余 `data_kitti` 嵌套或 `.kitti_zip_index.json` 残留。
+
+3. **确认远端 `verify_data.py` 两次校验均返回 `exit 0` 后，删除本地 `D:\Pub\data_kitti`**：
+   ```powershell
+   Remove-Item -Recurse -Force "D:\Pub\data_kitti"
+   ```
+   （如未先确认远端校验成功，**严禁删除本地数据**！）
+
+---
+
+### 任务 3：等待 GPU 0 与 GPU 1 跑完后归档
+
+1. **监控完成状态**：
+   ```bash
+   ssh gpu-ly 'cat /home/ubuntu/VIO/Innovation/PCM3/results/pcm7_40_40_ground_full_gpu1_s1/status.txt 2>&1; echo "---"; cat /home/ubuntu/VIO/Innovation/PCM3/results/pcm7_40_40_ground_full_gpu0_s2/status.txt 2>&1; echo "---"; tail -n 5 /home/ubuntu/VIO/Innovation/PCM3/results/pcm7_40_40_ground_s2_gpu1_s1/train.log; echo "---"; tail -n 5 /home/ubuntu/VIO/Innovation/PCM3/results/pcm7_40_40_ground_s2_gpu0_s2/train.log; echo "---"; tmux ls'
+   ```
+   等待两份总控 `status.txt` 均显示 `pipeline exit=0 phase=complete`，且对应的 `tmux` 会话结束。若期间发生意外中断，`train_crvio.py` 支持 `--resume`（保持原 epoch 数与原命令行），先查 `pipeline.log` 再恢复。
+
+2. **拉回归档文件到本地 `D:\Pub\Innovation\PCM3\benchmarks\evidence\`**：
+   归档目录规范如下（先检查每个目录下实际生成了哪些 JSON/txt/sh 文件，不留空壳）：
+   - `pcm7_s2_from_6v2s1_gpu4_s0/`：拉取 `status.txt`、`launch.sh`、`diag_last.json`、`call_gaps.json`、`*_benchmark/summary.json`、`*_benchmark/manifest.json`。
+   - `pcm7_40_40_ground_s1_gpu1_s1/`：拉取 `diag_last.json`、`pcm7_40_40_ground_s1_gpu1_s1_benchmark/summary.json`、`manifest.json`。
+   - `pcm7_40_40_ground_s2_gpu1_s1/`：拉取 `results/pcm7_40_40_ground_full_gpu1_s1/{status.txt,launch.sh}`、`diag_last.json`、`call_gaps.json`、`pcm7_40_40_ground_s2_gpu1_s1_benchmark/{summary.json,manifest.json}`。
+   - `pcm7_40_40_ground_s1_gpu0_s2/`：拉取 `diag_last.json`、`pcm7_40_40_ground_s1_gpu0_s2_benchmark/{summary.json,manifest.json}`。
+   - `pcm7_40_40_ground_s2_gpu0_s2/`：拉取 `results/pcm7_40_40_ground_full_gpu0_s2/{status.txt,launch.sh}`、`diag_last.json`、`call_gaps.json`、`pcm7_40_40_ground_s2_gpu0_s2_benchmark/{summary.json,manifest.json}`。
+
+3. **更新文档 `D:\Pub\Result.md` 与 `D:\Pub\ToDo.md`**：
+   - 先用 `read_file` 查看 `D:\Pub\Result.md` 末尾（约第 650–793 行，第 16–17 节）和 `D:\Pub\ToDo.md` 全文，遵循现有排版格式追加新节，**避免重复或覆盖已有章节**：
+     - 补充 `PCM6v2 S1 -> PCM7 S2 (seed 0)` 实测结果（`pcm7_s2_from_6v2s1_gpu4_s0`）；
+     - 补全 `PCM7 40+40` 三训练种子（`seed 0 / 1 / 2`）的一阶段与二阶段逐项对比表，并给出**跨 3 训练种子的 `mean ± std`**（`full`、`rand25`、`interval4`、`learned`、`match25`、`match10`）；
+     - 更新 `ToDo.md` 中的完成状态与下一步计划（加入 `PCM7v2` 消融和 KITTI 数据已就绪状态）。
+
+---
+
+### 任务 4：实现 `PCM7v2`（去 `1/dist²` 消融）并在 GPU 0 启动地面二阶段训练
+
+> 前提：确认 Task 3 中的 GPU 0（`pcm7_40_40_s2_gpu0`）已完全退出、`nvidia-smi -i 0` 显存清空。
+
+#### 4.1 精确代码改动（仅 4 个文件，保持旧 checkpoint 100% 向后兼容）
+
+1. **`D:\Pub\Innovation\PCM3\crvio\config.py`**
+   - 在 `PRESETS['PCM7']` 后新增：
+     ```python
+     PRESETS['PCM7v2'] = dict(
+         PRESETS['PCM7'],
+         policy_dist_weight=False,
+     )
+     ```
+     （注意：`pcm_version` 仍保持 `7`，这样可直接复用 `tools/benchmark.py` 与 `PCM7` S1 checkpoint，无需改模型结构。）
+   - 在 `CKPT_DEFAULTS` 中加入：`policy_dist_weight=True,`（保证旧 `PCM5/6/6v2/6v3/6v4/7` checkpoint 加载时默认行为完全不变）。
+   - 在 `build_parser()`（`--policy_rel_drift` 附近）加入 CLI 开关：
+     ```python
+     p.add_argument('--policy_dist_weight', type=str2bool, default=None,
+                    help='scale policy_rel_drift losses by ((steps*b_d)/dist)^2; false keeps win_drift without 1/dist^2')
+     ```
+
+2. **`D:\Pub\Innovation\PCM3\crvio\losses.py`（`stage2_loss` 第 50–63 行）**
+   - 保持 `policy_rel_drift=True` 仍算 `window_gt` 和 `win_drift`，仅用 `policy_dist_weight` 控制是否乘 `1/dist²` 权重：
+     ```python
+     if getattr(opt, 'policy_rel_drift', False):
+         window_gt = gt[:, k:].detach()
+         steps = window_gt.shape[1]
+         if getattr(opt, 'policy_dist_weight', True):
+             dist = window_gt[..., 3:].norm(dim=-1).sum(dim=1).clamp_min(opt.policy_dist_floor)
+             weight = ((steps * opt.b_d) / dist).clamp(max=5.0).square()
+         else:
+             weight = window_gt.new_ones(window_gt.shape[0])
+         select = (weight[:, None] * selected_loss[:, k:]).mean()
+
+         call = a[:, k:, None]
+         selected_pose = (1.0 - call) * out['pose0'][:, k:].detach() + call * out['pose1'][:, k:].detach()
+         error = (selected_pose - window_gt).sum(dim=1).square()
+         drift = ANGLE_WEIGHT * error[:, :3].mean(dim=-1) + error[:, 3:].mean(dim=-1)
+         win_drift = (weight * drift / steps).mean()
+         terms = {'select': select, 'win_drift': win_drift, 'pose': pose_task}
+         task = pose_task + (select + opt.lambda_win_drift * win_drift)
+     ```
+
+3. **`D:\Pub\Innovation\PCM3\train_crvio.py`（第 208 行顺带防截断修复）**
+   - 将：
+     ```python
+     opt.lambda_c = float(min(max(opt.lambda_c * math.exp(opt.lambda_c_lr * gap), 1e-7), 1e-1))
+     ```
+     放宽上限为 `10.0`（地面实际仅 `~4e-5`，地面训练逐位等价；为后续 KITTI 消除尺度截断隐患）。
+
+4. **`D:\Pub\Innovation\PCM3\tests\test_pcm.py`**
+   - 新增单测 `test_pcm7v2_no_dist_weight_invariants`：
+     - 验证 `apply_preset` 解析 `--preset PCM7v2` 得到 `pcm_version=7`、`policy_rel_drift=True`、`policy_dist_weight=False`、`policy_input_mode='motion_only'`。
+     - 验证 `stage2_loss` 在 `PCM7v2` 下：构造两批 `gt`（慢速 vs 10× 快速平移，保持相对 `pose0/pose1` 误差分布相同），验证 `select` 与 `win_drift` 不再受 `1/dist²` 放大影响（快慢样本对策略参数梯度比 ≈ 1，而非 `PCM7` 的 `clamp(max=5)^2 = 25×` 差异）；并验证 `win_drift` 仍在提供有效策略梯度；同时验证 `PCM7` 默认行为保持不变。
+
+#### 4.2 测试与同步到 `gpu-ly`
+- 本地先跑 targeted `pytest`（覆盖 `tests/test_pcm.py` 与 `tests/test_benchmark.py`）：
+  ```powershell
+  python -m pytest "d:\Pub\Innovation\PCM3\tests\test_pcm.py" "d:\Pub\Innovation\PCM3\tests\test_benchmark.py" -v
   ```
-- **跑完自动关机后的取回流程**：
-  1. 在 GCP 控制台 `Compute Engine → VM instances` 看到 `pcm6v2-l4` 变为 **`Stopped`** 后，点 **`Start`** 开机（或 Cloud Shell 执行 `gcloud compute instances start pcm6v2-l4 --zone=us-central1-a`）。
-  2. 在虚拟机内把全部轻量 JSON 与日志打包成不到 1 MB 的 `pcm6v2_evidence.tar.gz`，用 `gcloud compute scp --tunnel-through-iap` 拉到 Cloud Shell 再从 Cloud Shell 右上角「Download」下载到本地归档；重要权重（3 个 `*_last.pth`）按需传回 Google Drive 或本地保存。
-  3. 确认文件全部到手后，执行 `gcloud compute instances delete pcm6v2-l4 --zone=us-central1-a` 彻底停掉磁盘计费。
+- 全部通过后同步修改的 4 个文件到远端并在远端再跑一遍相同测试：
+  ```powershell
+  scp "d:\Pub\Innovation\PCM3\crvio\config.py" gpu-ly:/home/ubuntu/VIO/Innovation/PCM3/crvio/config.py
+  scp "d:\Pub\Innovation\PCM3\crvio\losses.py" gpu-ly:/home/ubuntu/VIO/Innovation/PCM3/crvio/losses.py
+  scp "d:\Pub\Innovation\PCM3\train_crvio.py" gpu-ly:/home/ubuntu/VIO/Innovation/PCM3/train_crvio.py
+  scp "d:\Pub\Innovation\PCM3\tests\test_pcm.py" gpu-ly:/home/ubuntu/VIO/Innovation/PCM3/tests/test_pcm.py
+  ssh gpu-ly 'cd /home/ubuntu/VIO/Innovation/PCM3 && unset PYTHONPATH && /opt/anaconda3/bin/python -m pytest tests/test_pcm.py tests/test_benchmark.py -v'
+  ```
 
----
+#### 4.3 在 GPU 0 启动 `PCM7v2` 地面 Stage 2 消融（不等待跑完）
+- **配对起点推荐**：使用 **`pcm7_40_40_ground_s1_gpu1_s1`（`PCM7 S1 seed 1`，`full=6.19%` 最强单阶段底盘）+ `--seed 1`**，实验名为 **`pcm7v2_s2_from_7s1_gpu0_s1`**。
+  - 理由：与已经跑在 GPU 1 上的 **`pcm7_40_40_ground_s2_gpu1_s1`** 共享完全同一个 `S1` 权重、同一 `--seed 1` 和同一超参，唯一自变量就是 `policy_dist_weight: True -> False`（去掉 `1/dist²`），构成最干净的严格控制变量配对消融。
+- 在 `gpu-ly` 写好 `results/pcm7v2_s2_from_7s1_gpu0_s1/launch.sh`（严格参考上面 GPU 4 的模板），核心命令行如下：
+  ```bash
+  export TZ=Asia/Shanghai
+  export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0
+  export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+  export VIO_SEG_LENGTHS=5,10,15,20 OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 MPLBACKEND=Agg PYTHONUNBUFFERED=1
+  unset PYTHONPATH
 
-## 3. 其余环境与文件资产现状
-
-### 3.1 本地工作区（`d:\Pub`，Windows PowerShell 5.1）
-- **Git 状态（branch `main`）**：
-  - 最新本地提交：`a0be8ee`（`Add PCM6 preset (D1 decoupled fuse, post-freeze cosine LR, match10) and archive GPU2 results`）。
-  - **尚未推送到 GitHub**（`origin git@github.com:LiPu701/PUB.git`）：当前本机连 `github.com:22` 报 `Connection refused`，待网络恢复后执行 `git push origin main`。
-  - **当前未提交改动（`PCM6v2` 新增代码，已同步到服务器和 GCP 虚拟机）**：
-    - `M Innovation/PCM3/crvio/config.py`（新增 `PRESETS['PCM6v2']`、`--gate_a_min`、`--gate_clean_only_weight`、`CKPT_DEFAULTS`）
-    - `M Innovation/PCM3/crvio/pcm_losses.py`（`_decoupled_gate_mean` 传入 `opt.gate_clean_only_weight`）
-    - `M Innovation/PCM3/train_crvio.py`（`optimizer.step()` 后、EMA 更新前投影约束 `gate_a.clamp_(min=gate_a_min / PARAM_SCALE)`）
-    - `M Innovation/PCM3/tests/test_pcm.py`（新增 `test_pcm6v2_gate_floor_keeps_clean_gate_high_and_closes_frozen_gate`）
-    - `M ToDo.md`（新增第 4 节记录 `PCM6v2`）
-    - `?? Innovation/PCM3/PCM6v2_Colab.ipynb`（完整的 Colab A100/L4 备用 Notebook，已通过 AST 语法校验）
-    - `D IMPROVE.md`（用户手动删除，**保持未暂存，切勿提交**）
-- **PowerShell 5.1 注意事项**：不支持 `&&`（请用换行 + `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`）；`python -c` 内慎用转义双引号。
-
-### 3.2 实验室服务器（`gpu-ly` → `ubuntu@10.15.198.200:8419`）
-- **配置**：5× NVIDIA L40S（46 GB/卡），`/opt/anaconda3/bin/python`（PyTorch 2.6.0+cu124），数据 `/home/ubuntu/dataset/lp/data_ground`（软链至 `PCM3/data/data_ground`），图像缓存 `PCM3/cache/ground_256x512`。
-- **同步状态**：截至 2026-11-29 12:14，服务器端 `/home/ubuntu/VIO/Innovation/PCM3/` 已与本地 `PCM6v2` 代码完全同步且通过单测（`6 passed` + `4 passed`）；所有历史实验权重（Baseline、PCM3/4/5/6）均完整保留在服务器 `results/` 中。
-- **连通性提示**：自 11-29 13:36 起本机 AI 终端连 `10.15.198.200:8419` 报 `kex_exchange_identification: Connection closed by remote host`，但用户本机客户端可连上。
-
-### 3.3 Google Drive & Colab 资产
-- **Google Drive**：`My Drive > LiPu > VIO_Colab/` 存有 `data_ground.tar`（4.63 GB）、`flownets_bn_EPE2.459.pth.tar`（147.6 MB）、`PCM3_code.zip`（728 MB，含 `PCM6v2`）。
-- **Colab 额度**：用户还有 **200 CU**（目前网页端暂无可用 GPU 才切到 GCP L4；后续若 Colab G4/A100 恢复，可直接用 [PCM6v2_Colab.ipynb](Innovation/PCM3/PCM6v2_Colab.ipynb)）。
-- **已装插件注意**：Antigravity 已安装官方 `gdrive` 插件（授权账号 `saltymoon036@gmail.com`），但在 Windows 中文用户名 `C:\Users\李菩\` 路径下，`gdrive.cmd` 与 `agy plugin-cli gdrive` 因 UTF-8/GBK 编码问题均报 `The system cannot find the path specified.`，无法通过 CLI 直接读写 Drive。
-
----
-
-## 4. 科研进展与实验结论速览（地面机器人 M2DGR-Plus + M3DGR）
-
-统一口径：6 训 / `m2_tree` 验 / 主表 3 正常序列（`m2_building2`、`m2_street2`、`m3_varyingillu01`）等权平均 / `m3_occlusion01` 单独作遮挡压力测试；固定段长 `5, 10, 15, 20 m`，无 Sim(3) 对齐，40+40=80 轮。单元格为 **`Primary t_rel (%) / r_rel (°/100m)`**。
-
-| 实验版本（seed 0，详参 `Result.md`） | `full` (100%) | `rand25` (25%) | `interval4` (25%) | `learned` (`s0`) | `match25` (`s0`) | `m3_occlusion01` (`full` / `match25`) | 核心诊断与结论 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| Baseline 原版 (`wd=5e-6, λ=3e-5`) | 27.34 / 22.56 | 27.34 / 22.56 | — | 27.34 (u=0.94%) | — | 29.14 / — | 耦合 Adam 剃零 FlowNet，视觉完全坍缩 |
-| **Baseline 修复版 (`wd=0, λ=2e-6`)** | **10.71** / 64.63 | 14.80 / 68.82 | — | 16.18 / 84.29 (u=36.0%) | — | 48.64 / 43.68(pol) | 视觉救活，但原策略学出平台捷径、逊于随机，遮挡越看越飘 |
-| `PCM4` 二阶段（旧 MLP 策略） | **6.38** / 19.13 | **6.76** / 16.26 | **6.57** / 16.09 | 8.02 / 16.03 (u=35.9%) | 9.78 / 16.14 (31.9%) | 23.89 / 21.55 | 主干强，但旧策略严重连点（`gap1=80%+`）、跨平台失衡、冻结门控 `0.694` |
-| `PCM5` Path A（冻 `PCM4_S2` 20ep） | 6.38 / 19.13 | 6.76 / 16.26 | 6.57 / 16.09 | **6.48 / 15.36** (u=32.1%) | **6.63 / 15.94** (25.8%) | 23.89 / 14.93 | 剥离主干漂移，证 `RiskBucketPolicy + L_win_drift` 有效且 `s0` 双赢 `s0=0` |
-| `PCM5` Phase 2（原动作 D 消融） | 9.35 / 18.54 | 11.51 / 17.36 | 11.11 / 17.08 | 11.16 / 16.92 (26.8%) | 11.08 / 16.56 (29.5%) | 26.86 / 21.50 | **证伪原动作 D**：`fuse_w=4` 压低全局 `beta_trans`，`s0_use_xi` 过拟合（Spearman 跌至 `0.098`） |
-| **`PCM5` 正式二阶段（去D + `fe=10`）** | 6.73 / 18.06 | 7.47 / 15.16 | 7.28 / 14.98 | 7.22 / **14.67** (u=26.2%) | **`6.99` / 14.81** (25.8%) | 30.36 / 16.34 | 标准 80 轮主表首次破 `7%`，`match25` 胜 `rand25` `-0.48%`、胜 `s0=0` `-0.56%`；但 `fe=10` 浪费前 10 轮余弦 LR（`||Δrnn||` 少 41%），遮挡 `full` 仍高 |
-| **`PCM6`（D1 解耦 + LR对齐 + `match10`）** | 7.55 / **16.69** (4序 **9.12**) | 10.24 / 16.02 | 9.55 / 15.96 | 9.46 / 15.74 (26.4%) | 8.73 / 15.63 (25.2%)<br>`match10`: **12.55** vs `rand10` 12.65 | **`13.82` / `13.80`** | **D1 解耦彻底攻克遮挡**（`pi_trans_frozen=0.275`、`s0` Spearman=`0.333`、同主干 `match25` 大胜 `rand25` `-1.50%`、`m2_street2` 降至 `3.50%`、`m2_tree` 降至 `9.06%`）；但暴露两大副作用拉高 `m2_building2`（见下文） |
-
-### 4.1 为什么设计 `PCM6v2`（精准修复 `PCM6` 的 3 个实测根因）
-1. **修正常帧门控半开抖动（`--gate_a_min 2.5 --gate_clean_only_weight 0.25`）**：`PCM6` 中纯正常 batch 锚定权重仅 `0.05`，优化器把 `a_trans` 从 `4.20` 压到了 `0.701`，导致正常帧 `pi_trans ≈ 0.55` 卡在 sigmoid 最陡区剧烈抖动、`eps_mean` 飙至 `0.712`。`PCM6v2` 在训练步后投影约束 `a ≥ 2.5` 并提高纯正常锚定至 `0.25`，迫使门控靠抬高斜率 `c_trans` 关冻结帧（合成单测 `pi_clean: 0.61 → 0.834`，`pi_frozen = 0.268`）。
-2. **恢复原生 `batch_size = 32`（`--grad_accum 1`）**：`PCM6` 受 GPU 2 11 GB 限制拆成 `bs=16 + grad_accum=2`，使无静止帧微批从 ~19% 暴涨到 ~45%（`still` 损失反弹 `+51%`）、`inertial_encoder` BatchNorm 与 EMA 噪声加倍，正好击中停车占 44% 且 IMU 可观性最低的 `m2_building2`（`rand0: 9.33% → 22.61%`）。在 GCP L4 (24 GB) 上直接跑原生 `bs=32` 根治该问题。
-3. **补跑专用 10% 预算策略（`--target_usage 0.10`）**：`PCM6` 直接把 25% 策略硬拉高阈值到 `0.99219` 外推 `match10`，导致盲区撞上 `pcm_tau_max=9` 截断并退化为近乎固定 8~10 步间隔。`PCM6v2` 复用一阶段权重单独训练 10% 专用二阶段，正面对比 `rand10`。
-
----
-
-## 5. 下一步接手清单（`PCM6v2` 完成后按顺序执行）
-
-1. **拉取并全面验收 `PCM6v2`（GCP `pcm6v2-l4`）**：
-   - 确认 `status.txt` 为 `exit=0 phase=complete`；拉回 `s1 / s2(25%) / s2(10%)` 的全部 `summary.json`、`zero_summary.json`、`manifest.json`、`diag_last.json`、`call_gaps.json`、`launch.sh`、`status.txt`。
-   - **核心验收项**：
-     - 门控双达标：一阶段 `pi_trans_normal ≥ 0.85`（告别半开抖动）且 `pi_trans_frozen ≤ 0.30`（保持强抗遮挡）；
-     - 正常序列恢复：`m2_building2` 的 `rand0` 与 `match25` 是否回落到 `PCM5` 水平（`~6–9%`），从而实现 **Primary 3 序列 `match25 < 7.0%` 与 `m3_occlusion01 ~14%` 兼得**；
-     - 策略与 `s0` 消融：25% 主模型的 `learned / match25` 相对 `rand25 / interval4 / s0=0` 的净收益；
-     - 10% 专用模型（`u10`）的 `learned / match10` 是否显著拉开与 `rand10` 的差距。
-2. **归档、文档同步与清理 GCP 资源**：
-   - 将轻量证据归档至 `d:\Pub\Innovation\PCM3\benchmarks\evidence\pcm6v2_ground_s{1,2,2_u10}_l4_s0\`；
-   - 更新 [Result.md](Result.md)（总览表 + 第 13 节）和 [ToDo.md](ToDo.md)，并提交本地 Git（含此前未提交的 `PCM6v2` 代码、`PCM6v2_Colab.ipynb`、`AI_HANDOFF.md`；**不暂存 `IMPROVE.md`**），待 GitHub 网络通畅后 `git push origin main`；
-   - **确认用户已拷贝好 `.pth` 权重与 JSON 后，提醒用户删除 GCP 实例 `pcm6v2-l4`**（彻底停掉磁盘费）。
-3. **主方案定稿后的论文收尾实验**（详见 [ToDo.md](ToDo.md) 第 5 节）：
-   - 地面多随机种子复验（`seed 1, seed 2` 完整两阶段）；
-   - 真实计算开销与推理延迟测速（`tools/profile_cost.py`）；
-   - KITTI 跨数据集对照验证（按论文需要）。
+  /opt/anaconda3/bin/python train_crvio.py --preset PCM7v2 --stage 2 \
+      --pretrain results/pcm7_40_40_ground_s1_gpu1_s1/checkpoints/stage1_last.pth \
+      --data_dir ./data/data_ground --img_cache cache/ground_256x512 --dt 0.0666667 --seq_len 11 \
+      --train_seq m2_bridge2 m2_street1 m2_switch m3_dynamic01 m3_shaturn01 m3_wheelfloat01 \
+      --val_seq m2_tree --test_seq m2_building2 m2_street2 m3_varyingillu01 m3_occlusion01 \
+      --epochs_stage2 40 --lr_policy 1e-4 --lr_est 1e-5 --freeze_est_epochs 10 \
+      --target_usage 0.25 --stage2_freeze_visual true \
+      --workers 8 --gpu 0 --amp bf16 --batch_size 32 --grad_accum 1 --seed 1 \
+      --visual_types noise photometric occlusion blur blank \
+      --experiment_name pcm7v2_s2_from_7s1_gpu0_s1 \
+      > results/pcm7v2_s2_from_7s1_gpu0_s1/train.stdout.log 2>&1
+  ```
+  （`launch.sh` 后半段照常接 `tools/benchmark.py --dataset ground --include-policy --extra-match 10`、`tools/call_gaps.py` 和 `tools/pcm_diag.py`，并带 `status.txt` trap。）
+- 在 `tmux` 中后台启动：
+  ```bash
+  tmux new-session -d -s pcm7v2_s2_gpu0 "bash /home/ubuntu/VIO/Innovation/PCM3/results/pcm7v2_s2_from_7s1_gpu0_s1/launch.sh"
+  ```
+- **启动验收标准（达标后立即停止，不要等训练跑完）**：
+  1. `results/pcm7v2_s2_from_7s1_gpu0_s1/train.log` 中出现 `"policy_dist_weight": false`、`"policy_rel_drift": true`、`"freeze_est_epochs": 10`。
+  2. 日志成功推进到 `ep 0 iter 20/486` 或更后，所有 loss (`select`、`win_drift`、`total`) 均为有限值。
+  3. `nvidia-smi -i 0` 确认训练进程稳步占用 GPU 0 显存并计算，且只有该任务占用 GPU 0。
+  4. **验收通过后立刻停止并向用户汇报全部 4 项任务的完成情况与实测输出。**

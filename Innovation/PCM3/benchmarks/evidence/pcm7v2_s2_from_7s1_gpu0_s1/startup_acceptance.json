@@ -1,0 +1,45 @@
+{
+  "verified_at": "2026-12-03T04:08:23+08:00",
+  "options": {
+    "policy_dist_weight": false,
+    "policy_rel_drift": true,
+    "freeze_est_epochs": 10
+  },
+  "first_accepted_iteration": {
+    "iteration": 20,
+    "iterations_per_epoch": 486,
+    "time": "2026-12-03 04:08:09,390",
+    "select": 4.1833e-05,
+    "win_drift": 5.4464e-05,
+    "total": -0.00081794
+  },
+  "diff_from_seed1_pcm7": {
+    "experiment_name": [
+      "pcm7_40_40_ground_s2_gpu1_s1",
+      "pcm7v2_s2_from_7s1_gpu0_s1"
+    ],
+    "policy_dist_weight": [
+      true,
+      false
+    ],
+    "preset": [
+      "PCM7",
+      "PCM7v2"
+    ]
+  },
+  "gpu": {
+    "index": 0,
+    "used_mib": 9594,
+    "total_mib": 46068,
+    "pid": 134570,
+    "process": "/opt/anaconda3/bin/python",
+    "process_mib": 7956,
+    "sm_utilization_samples_pct": [
+      29,
+      32,
+      32,
+      13,
+      6
+    ]
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "results/pcm7_40_40_ground_s2_gpu1_s1_benchmark_learned/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 444,
+    "gap1_pct": 8.35214446952596,
+    "max_gap": 9
+  },
+  "results/pcm7_40_40_ground_s2_gpu1_s1_benchmark_learned/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 592,
+    "gap1_pct": 10.152284263959391,
+    "max_gap": 9
+  },
+  "results/pcm7_40_40_ground_s2_gpu1_s1_benchmark_learned/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 688,
+    "gap1_pct": 10.043668122270741,
+    "max_gap": 8
+  },
+  "results/pcm7_40_40_ground_s2_gpu1_s1_benchmark_learned/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 700,
+    "gap1_pct": 9.44206008583691,
+    "max_gap": 14
+  },
+  "results/pcm7_40_40_ground_s2_gpu1_s1_benchmark_match25/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 361,
+    "gap1_pct": 0.0,
+    "max_gap": 7
+  },
+  "results/pcm7_40_40_ground_s2_gpu1_s1_benchmark_match25/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 489,
+    "gap1_pct": 0.0,
+    "max_gap": 16
+  },
+  "results/pcm7_40_40_ground_s2_gpu1_s1_benchmark_match25/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 578,
+    "gap1_pct": 0.0,
+    "max_gap": 10
+  },
+  "results/pcm7_40_40_ground_s2_gpu1_s1_benchmark_match25/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 576,
+    "gap1_pct": 0.0,
+    "max_gap": 19
+  },
+  "results/pcm7_40_40_ground_s2_gpu1_s1_benchmark_match10/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 145,
+    "gap1_pct": 0.0,
+    "max_gap": 18
+  },
+  "results/pcm7_40_40_ground_s2_gpu1_s1_benchmark_match10/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 198,
+    "gap1_pct": 0.0,
+    "max_gap": 42
+  },
+  "results/pcm7_40_40_ground_s2_gpu1_s1_benchmark_match10/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 233,
+    "gap1_pct": 0.0,
+    "max_gap": 16
+  },
+  "results/pcm7_40_40_ground_s2_gpu1_s1_benchmark_match10/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 235,
+    "gap1_pct": 0.0,
+    "max_gap": 36
+  }
+}
