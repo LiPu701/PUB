@@ -1,0 +1,66 @@
+{
+ "args": {
+  "ckpt": "results/pcm7v2_kitti_s2_gpu1_s0/checkpoints/stage2_last.pth",
+  "data_dir": "./data/data_kitti",
+  "test_seq": [
+   "05",
+   "07",
+   "10"
+  ],
+  "val_seq": [
+   "09"
+  ],
+  "gpu": 0,
+  "experiment_name": "pcm7v2_kitti_s2_gpu1_s0_blank_match25",
+  "policy": "learned",
+  "policy_signal": null,
+  "policy_value": null,
+  "decision": "threshold",
+  "threshold": 0.5,
+  "match_usage": 25.0,
+  "num_runs": 1,
+  "seed": 0,
+  "bn_recalib": 0,
+  "max_skip": 0,
+  "test_perturb": "visual",
+  "perturb_types": [
+   "blank"
+  ],
+  "perturb_scale": 1.0,
+  "p_severe": 0.3,
+  "misalign_samples": 0
+ },
+ "threshold": 0.49609375,
+ "runs": [
+  {
+   "05": {
+    "t_rel": 9.078501079373751,
+    "r_rel": 2.2518396129758322,
+    "t_rmse": 0.20801037980697007,
+    "r_rmse": 0.134177239631996,
+    "usage": 23.40579777956009
+   },
+   "07": {
+    "t_rel": 12.439879226652696,
+    "r_rel": 4.8727331399081875,
+    "t_rmse": 0.18387371388738477,
+    "r_rmse": 0.14895157035927353,
+    "usage": 22.181817889213562
+   },
+   "10": {
+    "t_rel": 15.96448547725598,
+    "r_rel": 1.2022553607123871,
+    "t_rmse": 0.26443062899818104,
+    "r_rmse": 0.1379265925466663,
+    "usage": 23.333333432674408
+   },
+   "mean": {
+    "t_rel": 12.494288594427475,
+    "r_rel": 2.775609371198802,
+    "t_rmse": 0.21877157423084528,
+    "r_rmse": 0.14035180084597862,
+    "usage": 22.973649700482685
+   }
+  }
+ ]
+}

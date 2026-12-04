@@ -1,0 +1,56 @@
+{
+  "results/pcm7v2_kitti_s2_gpu1_s0_benchmark_learned/files/05_raw.npz": {
+    "frames": 2760,
+    "calls": 811,
+    "gap1_pct": 6.91358024691358,
+    "max_gap": 13
+  },
+  "results/pcm7v2_kitti_s2_gpu1_s0_benchmark_learned/files/07_raw.npz": {
+    "frames": 1100,
+    "calls": 301,
+    "gap1_pct": 5.666666666666666,
+    "max_gap": 11
+  },
+  "results/pcm7v2_kitti_s2_gpu1_s0_benchmark_learned/files/10_raw.npz": {
+    "frames": 1200,
+    "calls": 357,
+    "gap1_pct": 7.584269662921349,
+    "max_gap": 9
+  },
+  "results/pcm7v2_kitti_s2_gpu1_s0_benchmark_match25/files/05_raw.npz": {
+    "frames": 2760,
+    "calls": 683,
+    "gap1_pct": 0.0,
+    "max_gap": 12
+  },
+  "results/pcm7v2_kitti_s2_gpu1_s0_benchmark_match25/files/07_raw.npz": {
+    "frames": 1100,
+    "calls": 249,
+    "gap1_pct": 0.0,
+    "max_gap": 12
+  },
+  "results/pcm7v2_kitti_s2_gpu1_s0_benchmark_match25/files/10_raw.npz": {
+    "frames": 1200,
+    "calls": 293,
+    "gap1_pct": 0.0,
+    "max_gap": 12
+  },
+  "results/pcm7v2_kitti_s2_gpu1_s0_benchmark_match10/files/05_raw.npz": {
+    "frames": 2760,
+    "calls": 279,
+    "gap1_pct": 0.0,
+    "max_gap": 25
+  },
+  "results/pcm7v2_kitti_s2_gpu1_s0_benchmark_match10/files/07_raw.npz": {
+    "frames": 1100,
+    "calls": 105,
+    "gap1_pct": 0.0,
+    "max_gap": 28
+  },
+  "results/pcm7v2_kitti_s2_gpu1_s0_benchmark_match10/files/10_raw.npz": {
+    "frames": 1200,
+    "calls": 122,
+    "gap1_pct": 0.0,
+    "max_gap": 26
+  }
+}

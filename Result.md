@@ -889,3 +889,57 @@
 - **调用间隔分布**（[调用间隔](Innovation/PCM3/benchmarks/evidence/pcm7v2_s2_from_7s1_gpu0_s1/call_gaps.json)）：确定性策略 `match25`（阈值 `0.4296875`）与 `match10`（阈值 `0.9946289`）四条序列全部 **`gap1=0.0%`**，最大盲区间隔分别为 `8–23` 帧与 `14–47` 帧；`learned` 采样下 `gap1=7.16%~10.47%`（最大间隔 `8–14` 帧）。
 - **机制诊断保持稳定**（[机制诊断](Innovation/PCM3/benchmarks/evidence/pcm7v2_s2_from_7s1_gpu0_s1/diag_last.json)）：3 条主表序列均值 `pi_trans_frozen=0.455`、`gain_ratio_frozen=0.620`、无纹理平移增益比 `0.021~0.028`（`sigma_v_ratio=5.10~5.65`）、`stop_net_m=0.093 m`（`m2_building2 0.0071 m`, `p_still=0.989`）、`prior_r2_fwd_drop=1.358`、`static_yaw_slope=0.984`，验证集 `m2_tree` `spearman_varp_err=0.229`、`partial_spearman_given_calls=0.231`。
 - **核心结论**：去掉对 KITTI 宽速度分布有害的 `1/dist²` 权重（同时保留 `win_drift`）后，不仅没有削弱地面表现，反而全面提升配对 `seed 1` 的全部三种策略模式：`learned` 降至 `6.86±0.11% @ 29.08%`（比 `PCM7` 更准且省 `1.00%` 视觉），`match25` 降至 **`6.77%`**（4 序列 **`7.80%`**，胜同主干 `interval4 7.82%` 达 `-1.05%`，慢速序列 `m2_building2` 更是压到 `8.34%` 胜 `interval4 11.85%` 达 **`-3.51%`**），`match10` 降至 **`8.32%`**（4 序列 **`8.88%`**，胜 `rand10 9.87%` 达 `-1.55%`）。由此确认 **`PCM7v2` 可作为地面与 KITTI 跨数据集完全统一的最终策略损失**。[完整评测](Innovation/PCM3/benchmarks/evidence/pcm7v2_s2_from_7s1_gpu0_s1/summary.json) · [评测清单](Innovation/PCM3/benchmarks/evidence/pcm7v2_s2_from_7s1_gpu0_s1/manifest.json)
+
+---
+
+## 21. 实验记录 #17：KITTI 同划分跨数据集对照（`PCM7v2 mixed` / `PCM7v2 clean` / `Baseline B0`，6 训 1 验 3 测，seed 0）
+
+- **统一无泄露协议**（`benchmarks/protocol_v1.json`）：训练集 `00, 01, 02, 04, 06, 08`（6 序列，`15,680` 窗口）、独立验证与阈值标定集 `09`、测试集 `05, 07, 10`（等权平均），`dt=0.1 s`、`VIO_SEG_LENGTHS=100,200,...,800 m`、`seed=0`；`PCM7v2` 为 `60+40=100` 轮（`--freeze_est_epochs 10`，S1/S2 均已 `exit=0 phase=complete`），`Baseline B0` 为原版三段式 `40+40+20=100` 轮（`Lambda=3e-5`、`batch_size=16`，已完 `eval_last` 与同种子 `blank` 退化）。
+- **物理隔离与产物**：`PCM7v2`（`mixed` 与 `clean` 消融）于 `gpu-ly` GPU 1 运行，`Baseline B0` 于 GPU 0 运行（`blank` 测试于 GPU 1 复用同 `PerturbConfig` 逐帧同种子执行）。
+
+### 21.1 干净 KITTI 评测总表（`05 / 07 / 10` 等权均值，`t_rel (%) / r_rel (°/100m) / usage (%)`）
+
+| 测试模式 | **`Baseline B0` (`last.pth`, GPU 0)** | **`PCM7v2` (`--perturb mixed`) S1** | **`PCM7v2` (`--perturb mixed`) S2** | **`PCM7v2` (`--perturb none`) S1** | **`PCM7v2` (`--perturb none`) S2** |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `full` (100%) | **4.00** / 1.96 / 100.00% | 5.43 / 2.14 / 100.00% | 6.02 / 2.55 / 100.00% | 8.89 / 3.83 / 100.00% | 9.00 / 4.11 / 100.00% |
+| `rand50` (50%) | **3.15±0.03** / 1.67 / 50.00% | 5.14±0.25 / **1.46** / 50.14% | 5.09±0.16 / 1.76 / 50.14% | 9.26±0.12 / 3.72 / 50.14% | 9.09±0.07 / 3.76 / 50.14% |
+| `rand25` (25%) | **3.21±0.13** / 1.73 / 25.63% | 5.73±0.14 / **1.38** / 25.28% | 5.39±0.06 / **1.62** / 25.28% | 9.76±0.08 / 3.62 / 25.28% | 9.29±0.02 / 3.52 / 25.28% |
+| `rand10` (10%) | **4.23±0.30** / 1.74 / 10.86% | 7.26±0.38 / **1.29** / 9.88% | 6.63±0.35 / **1.44** / 9.88% | 10.46±0.15 / 3.29 / 9.88% | 9.76±0.14 / 3.12 / 9.88% |
+| `rand0` (~0.07%) | 23.15 / 7.59 / 0.07% | 20.15 / **1.53** / 0.07% | **18.81** / **1.91** / 0.07% | 35.05 / 4.13 / 0.07% | 33.75 / 2.76 / 0.07% |
+| `interval4` (25%) | — | — | 5.02 / **1.48** / 25.00% | — | 9.26 / 3.62 / 25.00% |
+| **`learned` / `policy`** | **2.94±0.05** / 1.57 / **22.04%** | — | 5.16±0.15 / **1.53** / 28.86% | — | 9.19±0.10 / 3.61 / 28.49% |
+| **`match25`** | — | — | 5.23 / 1.60 / 23.93% (`0.496`) | — | 9.14 / 3.55 / 24.93% (`0.375`) |
+| **`match10`** | — | — | 5.96 / **1.57** / **9.94%** (`0.998`) | — | 9.40 / 3.23 / 9.89% (`0.965`) |
+
+- **逐序列 `t_rel`（`05 / 07 / 10`）**：
+  - `B0 eval_last`：`full` `4.39 / 3.62 / 4.00`、`policy` `3.16(21.6%) / 2.41(21.4%) / 3.26(23.2%)`、`rand0` `23.12 / 25.48 / 20.86`。
+  - `PCM7v2 mixed S2`：`full` `5.65 / 4.08 / 8.32`、`interval4` `4.78 / 3.25 / 7.04`、`learned` `5.05(29.4%) / 3.76(27.9%) / 6.68(29.3%)`、`match25` `4.93(24.7%) / 4.02(22.6%) / 6.73(24.4%)`、`match10` `5.42(10.1%) / 5.10(9.5%) / 7.37(10.2%)`、`rand0` `15.40 / 14.05 / 26.96`。
+
+### 21.2 同种子 KITTI `blank` 视觉退化压力测试（`p_severe=0.3`, `scale=1.0`, `seed=0`）
+
+| 模型 | 退化测试模式 | **Mean `t_rel` (%)** | **Mean `r_rel` (°/100m)** | **视觉用量 (%)** | 逐序列 `t_rel`（`05` / `07` / `10`） |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **`Baseline B0` (`last.pth`)** | `blank_full` (100% 强制看图) | `28.73` | `4.99` | `100.00` | 33.13 / 30.74 / 22.33 |
+| **`Baseline B0` (`last.pth`)** | `blank_policy` (B0 策略自主决定) | `25.64` | `4.08` | `55.48` *(失控翻倍)* | 29.19 / 27.59 / 20.13 |
+| **`PCM7v2` (`clean` S1 / S2)** | `blank` (100% 强制看图) | `59.67 / 58.50` | `6.16 / 6.20` | `100.00` | 49.45 / 52.76 / 73.29 (S2) |
+| **`PCM7v2` (`mixed` S1)** | `blank` (100% 强制看图) | **`11.85`** | **`1.50`** | `100.00` | **8.88** / 15.58 / **11.08** |
+| **`PCM7v2` (`mixed` S2)** | `blank` (100% 强制看图) | `13.27` | `1.95` | `100.00` | 9.49 / 18.60 / 11.74 |
+| **`PCM7v2` (`mixed` S2)** | **`blank_learned`** (策略采样 5 次) | **`12.81±1.50`** | **`2.22`** | **`28.55`** *(稳如干净)* | 11.34(29.1%) / 13.15(27.4%) / 13.94(29.1%) |
+| **`PCM7v2` (`mixed` S2)** | **`blank_match25`** (09 干净标定阈值) | **`12.49`** | `2.78` | **`22.97`** *(稳如干净)* | **9.08**(23.4%) / **12.44**(22.2%) / 15.96(23.3%) |
+
+### 21.3 调用间隔、机制诊断与核心发现
+
+1. **退化鲁棒性与策略隔离（压倒性胜出 `B0`）**：
+   - 在完全相同的 `blank` 退化下，`PCM7v2 (mixed)` 的 `t_rel`（`11.85%–13.27%`）不到 `B0`（`25.64%–28.73%`）的一半，旋转漂移仅为 `B0` 的 ~1/2–1/3。
+   - `B0` 的策略因读取被污染的特征，遇到退化图像后调用率从干净时的 `22.04%` 失控飙升至 **`55.48%`**；而 `PCM7v2` 的策略只依赖 IMU 运动先验，面对相同退化图像时调用率仍稳锁在 **`22.97%` / `28.55%`**，且 `match25 / match10` 全序列保持 `gap1=0.0%`（最大盲区 `12` / `25–28` 帧）。
+   - 机制诊断达标：`pi_trans_frozen=0.091`（S1 `0.152`）、`gain_ratio_frozen=0.132`（S1 `0.249`）、无纹理平移增益比 `0.042–0.058`（`sigma_v_ratio=14.1–15.2`）、KITTI `07` 停车软零速 `stop_p_still=0.974`、`stop_net_m=0.933 m`。
+2. **`--perturb none` 消融反证混合扰动配方不可替代**：
+   - 去掉扰动后，模型在 6 条 KITTI 训练集上严重过拟合（验证 `09` 恶化至 `10.26%`，测试 `full` 恶化至 `9.00%`、`rand0` 恶化至 `33.75%`），且无对比样本导致门控坍缩（`pi_trans_frozen=0.9999`, `blank=58.50%`）、`beta_trans=-2.63` 压低正常帧增益（`0.44`），全模式均显著劣于 `mixed` `3.0–4.2` 个百分点。
+3. **干净 KITTI 平移 `t_rel` 与低预算规律**：
+   - `PCM7v2` 在纯惯性保持（`rand0 18.81%` vs `B0 23.15%`，旋转 `1.91` vs `7.59`）与各挡位旋转精度上全胜 `B0`；且 `match10 (5.96% @ 9.94%)` 甚至略优于全视觉 `full (6.02%)` 并胜同主干 `rand10 (6.63%)` `-0.67%`；`match25 / learned` 在最难序列 `10`（`6.68% / 6.73%`）上击败同主干 `interval4 (7.04%)`，但综合均值仍略输 `interval4 (5.02%)`，且干净 `t_rel` 落后 `B0 (2.94%)` 约 2.2 个百分点（主要源于 `stage2_freeze_visual=True` 冻结了 FlowNet、缺少类似 `B0` Joint+Fine 60 轮小学习率光流精调）。
+4. **证据目录**：
+   - `PCM7v2 (mixed) S1`：[评测](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_s1_gpu1_s0/summary.json) · [清单](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_s1_gpu1_s0/manifest.json) · [诊断](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_s1_gpu1_s0/diag_last.json)
+   - `PCM7v2 (mixed) S2`：[评测](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_s2_gpu1_s0/summary.json) · [清单](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_s2_gpu1_s0/manifest.json) · [诊断](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_s2_gpu1_s0/diag_last.json) · [调用间隔](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_s2_gpu1_s0/call_gaps.json) · [`blank_learned`](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_s2_gpu1_s0/blank_learned_metrics.json) · [`blank_match25`](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_s2_gpu1_s0/blank_match25_metrics.json) · [启动命令](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_s2_gpu1_s0/launch.sh) · [状态](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_s2_gpu1_s0/status.txt)
+   - `PCM7v2 (clean) S1`：[评测](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_clean_s1_gpu1_s0/summary.json) · [清单](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_clean_s1_gpu1_s0/manifest.json) · [诊断](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_clean_s1_gpu1_s0/diag_last.json)
+   - `PCM7v2 (clean) S2`：[评测](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_clean_s2_gpu1_s0/summary.json) · [清单](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_clean_s2_gpu1_s0/manifest.json) · [诊断](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_clean_s2_gpu1_s0/diag_last.json) · [调用间隔](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_clean_s2_gpu1_s0/call_gaps.json) · [启动命令](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_clean_s2_gpu1_s0/launch.sh) · [状态](Innovation/PCM3/benchmarks/evidence/pcm7v2_kitti_clean_s2_gpu1_s0/status.txt)
+   - `Baseline B0 (6-seq)`：[`eval_last`](Innovation/PCM3/benchmarks/evidence/baseline_kitti_6seq_l3e5_gpu0_s0/eval_last_metrics.json) · [`blank`](Innovation/PCM3/benchmarks/evidence/baseline_kitti_6seq_l3e5_gpu0_s0/blank_metrics.json) · [配置](Innovation/PCM3/benchmarks/evidence/baseline_kitti_6seq_l3e5_gpu0_s0/options.json) · [启动命令](Innovation/PCM3/benchmarks/evidence/baseline_kitti_6seq_l3e5_gpu0_s0/launch.sh) · [状态](Innovation/PCM3/benchmarks/evidence/baseline_kitti_6seq_l3e5_gpu0_s0/status.txt)

@@ -86,7 +86,7 @@
 - [x] 地面多随机种子复验（`PCM7` 40+40，seed 0、1、2），完整评测与跨训练种子统计见 [Result.md](Result.md) 第 19 节。
 - [x] 启动并验收 `PCM7v2` 地面 Stage 2 配对消融。复用 `PCM7` seed 1 的 Stage 1，关闭 `1/dist²`，保留 `win_drift`。本地与 `gpu-ly` 各通过 88 项测试。北京时间 `2026-12-03 04:08:23`，`gpu-ly` GPU 0 上的 `pcm7v2_s2_gpu0` 通过 `ep 0 iter 20/486` 的启动检查，验收记录为 `results/pcm7v2_s2_from_7s1_gpu0_s1/startup_acceptance.json`。
 - [x] 归档 `PCM7v2` 消融训练和评测结果（`pcm7v2_s2_from_7s1_gpu0_s1`，见 [Result.md](Result.md) 第 20 节）：同 `seed 1` S1 下全面超越 `PCM7`（`learned 6.86% @ 29.08%`、`match25 6.77% @ 26.54%` 胜同主干 `interval4 7.82%`、`match10 8.32% @ 10.58%` 胜 `rand10 9.87%`），确认地面与 KITTI 统一采用 `PCM7v2`。
-- [ ] 补齐地面 `PCM7v2` Stage 2 另两个种子（`seed 0 / 2`）以汇总跨 3 种子 `mean ± std`（待有空卡时直接复用既有 S1，每种子约 3.5h）
+- [ ] 补齐地面 `PCM7v2` Stage 2 另两个种子（`seed 0` 于 GPU 1、`seed 2` 于 GPU 4 运行中）以汇总跨 3 种子 `mean ± std`（复用既有 `PCM7` S1）
 - [ ] 实测计算开销与真实推理延迟（`tools/profile_cost.py`）
 - [x] KITTI 数据准备（10 条序列，22,400 张左目图像、IMU 与位姿）。`gpu-ly:/home/ubuntu/dataset/lp/KITTI` 及软链 `data/data_kitti` 均通过清单校验，本地副本已清理。
-- [ ] KITTI 跨数据集对照验证（如论文需要）
+- [x] KITTI 同划分跨数据集对照验证（`6 训 1 验 3 测`，`seed 0`，见 [Result.md](Result.md) 第 21 节）：完成 `PCM7v2 mixed`、`PCM7v2 clean (--perturb none)` 与同划分 `Baseline B0 (eval_last + blank)` 全矩阵与退化评测——`PCM7v2` 在 `blank` 退化下以 `12.49%–13.27%`（用量稳守 `22.97%–28.55%`）大胜 `B0`（`25.64%–28.73%`，策略用量失控至 `55.48%`），纯惯性与旋转全优；`--perturb none` 过拟合且门控坍缩（`9.00%` / `blank 58.50%`）。待补充归档 `B0 eval_best`。
