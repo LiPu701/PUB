@@ -214,10 +214,11 @@ class PCMVIO(nn.Module):
                                          elapsed / self.opt.dt)
         return {'x': x, 'z_hat': z_hat, 'lv_p': lv_p, 'h_proj': h_proj}
 
-    def _fuse(self, ib, vb=None):
+    def _fuse(self, ib, vb=None, need_mu_loss: bool = True):
         if vb is None:
-            return self.PCM_net.fuse(ib['x'], ib['z_hat'], ib['lv_p'])
-        return self.PCM_net.fuse(ib['x'], ib['z_hat'], ib['lv_p'], vb['z'], vb['lv_v'], vb['x'])
+            return self.PCM_net.fuse(ib['x'], ib['z_hat'], ib['lv_p'], need_mu_loss=need_mu_loss)
+        return self.PCM_net.fuse(ib['x'], ib['z_hat'], ib['lv_p'], vb['z'], vb['lv_v'], vb['x'],
+                                 need_mu_loss=need_mu_loss)
 
     def _decode(self, f, h, c, gyro=None, p_still=None):
         """p_still (B, 1): soft zero-velocity constraint, the translation is scaled by (1 - p_still)."""
@@ -403,7 +404,7 @@ class PCMVIO(nn.Module):
 
     @torch.no_grad()
     def inference_step(self, image_prev, image_now, imu_window, state, force_visual=None, rule=None, policy_fn=None,
-                       update_s0_stats: bool = True):
+                       update_s0_stats: bool = True, collect_diag: bool = True):
         """One interval. The visual encoder runs only for samples with a_t = 1.
         image_*: (B, C, H, W); imu_window: (B, 11, 7); `state` is never modified in place."""
         rule = rule or {'kind': 'sample'}
@@ -417,10 +418,12 @@ class PCMVIO(nn.Module):
 
         full_visual = self.Policy_net is None and policy_fn is None \
             and (force_visual is None or bool(force_visual.all()))
-        pose0, h0, c0, s0 = None, None, None, None
-        if not full_visual or self.U_pose0 is not None:
-            f0, info0 = self._fuse(ib)
+        need_pose0_before = (self.U_pose0 is not None) or (collect_diag and not full_visual)
+        pose0, h0, c0, s0, p_still0 = None, None, None, None, None
+        if need_pose0_before:
+            f0, info0 = self._fuse(ib, need_mu_loss=collect_diag)
             pose0, h0, c0 = self._decode(f0, h, c, gyro, info0['p_still'])
+            p_still0 = info0['p_still']
             if self.U_pose0 is not None:
                 s0 = self._pose0_logvar(h0[-1], ib['x'])
 
@@ -436,7 +439,11 @@ class PCMVIO(nn.Module):
             if self._use_causal_s0_norm() and s0 is not None:
                 s0_pol, s0_mean, s0_var, s0_n = self._causal_s0_norm(
                     s0, s0_mean, s0_var, s0_n, update=update_s0_stats)
-            logits, risk_now = self._risk_step(ib, s0_pol, info0['p_still'], risk)
+            if p_still0 is None:
+                p_still0 = self.PCM_net.still_prob(
+                    self.PCM_net.H_still(self.PCM_net.split(ib['z_hat'])[2])
+                ).detach()
+            logits, risk_now = self._risk_step(ib, s0_pol, p_still0, risk)
 
         if force_visual is not None:
             a, p = force_visual, None
@@ -452,22 +459,71 @@ class PCMVIO(nn.Module):
         if self.opt.max_skip > 0:
             a = torch.where(self._max_skip_reached(elapsed), torch.ones_like(a), a)
 
-        pose, h_new, c_new = pose0, h0, c0
-        diag = self.PCM_net.diag_init(ib['z_hat'], ib['lv_p'])
-        idx = a[:, 0].nonzero(as_tuple=True)[0]
-        if len(idx) > 0:
-            pair = torch.cat([image_prev[idx], image_now[idx]], 1)
-            vb = self._visual_branch(self.encode_visual_pair(pair))
-            ib_sub = {k: v[idx] for k, v in ib.items()}
-            f1, finfo = self._fuse(ib_sub, vb)
-            self.PCM_net.diag_fill(diag, idx, finfo, vb['z'], vb['lv_v'])
-            pose1, h1, c1 = self._decode(f1, h[:, idx], c[:, idx], None if gyro is None else gyro[idx],
-                                         finfo['p_still'])
-            if full_visual and pose0 is None:
-                pose, h_new, c_new = pose1, h1, c1
+        if collect_diag:
+            pose, h_new, c_new = pose0, h0, c0
+            diag = self.PCM_net.diag_init(ib['z_hat'], ib['lv_p'])
+            idx = a[:, 0].nonzero(as_tuple=True)[0]
+            if len(idx) > 0:
+                pair = torch.cat([image_prev[idx], image_now[idx]], 1)
+                vb = self._visual_branch(self.encode_visual_pair(pair))
+                ib_sub = {k: v[idx] for k, v in ib.items()}
+                f1, finfo = self._fuse(ib_sub, vb)
+                self.PCM_net.diag_fill(diag, idx, finfo, vb['z'], vb['lv_v'])
+                pose1, h1, c1 = self._decode(f1, h[:, idx], c[:, idx], None if gyro is None else gyro[idx],
+                                             finfo['p_still'])
+                if full_visual and pose0 is None:
+                    pose, h_new, c_new = pose1, h1, c1
+                else:
+                    pose, h_new, c_new = pose0.clone(), h0.clone(), c0.clone()
+                    pose[idx], h_new[:, idx], c_new[:, idx] = pose1, h1, c1
+        else:
+            diag = {}
+            if B == 1:
+                if bool(a.item() > 0.5):
+                    pair = torch.cat([image_prev, image_now], 1)
+                    vb = self._visual_branch(self.encode_visual_pair(pair))
+                    f1, finfo = self._fuse(ib, vb, need_mu_loss=False)
+                    pose, h_new, c_new = self._decode(f1, h, c, gyro, finfo['p_still'])
+                elif pose0 is not None:
+                    pose, h_new, c_new = pose0, h0, c0
+                else:
+                    f0, info0 = self._fuse(ib, need_mu_loss=False)
+                    pose, h_new, c_new = self._decode(f0, h, c, gyro, info0['p_still'])
             else:
-                pose, h_new, c_new = pose0.clone(), h0.clone(), c0.clone()
-                pose[idx], h_new[:, idx], c_new[:, idx] = pose1, h1, c1
+                idx = a[:, 0].nonzero(as_tuple=True)[0]
+                if len(idx) == 0:
+                    if pose0 is not None:
+                        pose, h_new, c_new = pose0, h0, c0
+                    else:
+                        f0, info0 = self._fuse(ib, need_mu_loss=False)
+                        pose, h_new, c_new = self._decode(f0, h, c, gyro, info0['p_still'])
+                elif len(idx) == B:
+                    pair = torch.cat([image_prev, image_now], 1)
+                    vb = self._visual_branch(self.encode_visual_pair(pair))
+                    f1, finfo = self._fuse(ib, vb, need_mu_loss=False)
+                    pose, h_new, c_new = self._decode(f1, h, c, gyro, finfo['p_still'])
+                else:
+                    pair = torch.cat([image_prev[idx], image_now[idx]], 1)
+                    vb = self._visual_branch(self.encode_visual_pair(pair))
+                    ib_sub = {k: v[idx] for k, v in ib.items()}
+                    f1, finfo = self._fuse(ib_sub, vb, need_mu_loss=False)
+                    pose1, h1, c1 = self._decode(f1, h[:, idx], c[:, idx], None if gyro is None else gyro[idx],
+                                                 finfo['p_still'])
+                    if pose0 is not None:
+                        pose, h_new, c_new = pose0.clone(), h0.clone(), c0.clone()
+                        pose[idx], h_new[:, idx], c_new[:, idx] = pose1, h1, c1
+                    else:
+                        skip_idx = (a[:, 0] <= 0.5).nonzero(as_tuple=True)[0]
+                        ib_skip = {k: v[skip_idx] for k, v in ib.items()}
+                        f0, info0 = self._fuse(ib_skip, need_mu_loss=False)
+                        pose_skip, h_skip, c_skip = self._decode(
+                            f0, h[:, skip_idx], c[:, skip_idx],
+                            None if gyro is None else gyro[skip_idx], info0['p_still'])
+                        pose = pose1.new_empty(B, pose1.shape[-1])
+                        h_new = h1.new_empty(h1.shape[0], B, h1.shape[-1])
+                        c_new = c1.new_empty(c1.shape[0], B, c1.shape[-1])
+                        pose[idx], h_new[:, idx], c_new[:, idx] = pose1, h1, c1
+                        pose[skip_idx], h_new[:, skip_idx], c_new[:, skip_idx] = pose_skip, h_skip, c_skip
 
         keep = 1.0 - a
         if risk_now is None:
@@ -476,12 +532,12 @@ class PCMVIO(nn.Module):
             new_state = RiskBucketState(h_new, c_new, keep * elapsed, keep * risk_now, s0_mean, s0_var, s0_n)
         else:
             new_state = RiskBucketState(h_new, c_new, keep * elapsed, keep * risk_now)
-        info = {'a': a, 'p': p, 'pose0': pose0, 's0': s0, 'elapsed': elapsed, 'pcm': diag}
+        info = {'a': a, 'p': p, 'pose0': pose0 if collect_diag else None, 's0': s0, 'elapsed': elapsed, 'pcm': diag}
         return pose, new_state, info
 
     @torch.no_grad()
     def forward_infer(self, imgs, imus, imu_mask=None, state: Optional[VIOState | RiskBucketState] = None, is_first=True,
-                      rule=None, policy_fn=None, schedule=None):
+                      rule=None, policy_fn=None, schedule=None, collect_diag: bool = True):
         """Chunked inference over (B, T+1, ...) inputs, carrying state between chunks."""
         B, n_frames = imgs.shape[:2]
         T = n_frames - 1
@@ -498,7 +554,8 @@ class PCMVIO(nn.Module):
                 force = schedule[:, t:t + 1]
             pose, state, info = self.inference_step(imgs[:, t], imgs[:, t + 1], windows[:, t], state,
                                                     force_visual=force, rule=rule, policy_fn=policy_fn,
-                                                    update_s0_stats=not (t == 0 and is_first))
+                                                    update_s0_stats=not (t == 0 and is_first),
+                                                    collect_diag=collect_diag)
             rec['pose'].append(pose)
             if info['pose0'] is not None:
                 rec['pose0'].append(info['pose0'])

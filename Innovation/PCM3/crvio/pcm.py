@@ -226,7 +226,7 @@ class PredictiveCommonMotion(nn.Module):
             head = lambda m, x: m(x)
         return head(self.H_rot, zr), head(self.H_trans, zt), head(self.H_still, zs)[..., 0]
 
-    def fuse(self, x_i, z_hat, lv_p, z_v=None, lv_v=None, x_v=None):
+    def fuse(self, x_i, z_hat, lv_p, z_v=None, lv_v=None, x_v=None, need_mu_loss: bool = True):
         """x_v (PCM+ only): the image feature, entering Phi as sg(g_trans) * x_v; zero without vision or when rejected
         (g = 0). With complement, x_v is required whenever z_v is given.
         info: k, pi, nis (B, 2), detached; mu_loss (with vision): sg(z_hat) + gain(g) * sg(eps), the only path to
@@ -254,10 +254,11 @@ class PredictiveCommonMotion(nn.Module):
             g = pi * k
             g_sg = g.detach()
             mu = z_hat + self._gain(g_sg) * eps
-            info = {'k': k.detach(), 'pi': pi.detach(), 'nis': nis, 'ro': ro.detach(),
-                    'mu_loss': z_hat.detach() + self._gain(g) * eps.detach(),
-                    'mu_gain': z_hat.detach() + self._gain(k) * eps.detach(),
-                    'mu_gate': z_hat.detach() + self._gain(pi * k.detach()) * eps.detach()}
+            info = {'k': k.detach(), 'pi': pi.detach(), 'nis': nis, 'ro': ro.detach()}
+            if need_mu_loss:
+                info['mu_loss'] = z_hat.detach() + self._gain(g) * eps.detach()
+                info['mu_gain'] = z_hat.detach() + self._gain(k) * eps.detach()
+                info['mu_gate'] = z_hat.detach() + self._gain(pi * k.detach()) * eps.detach()
         info['p_still'] = self.still_prob(self.H_still(self.split(mu)[2])).detach()
         inp = [mu, x_i]
         if self.complement:     # gain detached: the pose loss must not open the gate to get more image feature

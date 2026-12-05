@@ -1,0 +1,74 @@
+{
+  "results/pcm7v2_s2_from_7s1_gpu4_s2_benchmark_learned/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 394,
+    "gap1_pct": 8.396946564885496,
+    "max_gap": 14
+  },
+  "results/pcm7v2_s2_from_7s1_gpu4_s2_benchmark_learned/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 503,
+    "gap1_pct": 7.569721115537849,
+    "max_gap": 9
+  },
+  "results/pcm7v2_s2_from_7s1_gpu4_s2_benchmark_learned/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 645,
+    "gap1_pct": 8.385093167701864,
+    "max_gap": 7
+  },
+  "results/pcm7v2_s2_from_7s1_gpu4_s2_benchmark_learned/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 670,
+    "gap1_pct": 6.87593423019432,
+    "max_gap": 19
+  },
+  "results/pcm7v2_s2_from_7s1_gpu4_s2_benchmark_match25/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 335,
+    "gap1_pct": 0.0,
+    "max_gap": 13
+  },
+  "results/pcm7v2_s2_from_7s1_gpu4_s2_benchmark_match25/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 439,
+    "gap1_pct": 0.0,
+    "max_gap": 15
+  },
+  "results/pcm7v2_s2_from_7s1_gpu4_s2_benchmark_match25/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 551,
+    "gap1_pct": 0.0,
+    "max_gap": 13
+  },
+  "results/pcm7v2_s2_from_7s1_gpu4_s2_benchmark_match25/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 582,
+    "gap1_pct": 0.0,
+    "max_gap": 29
+  },
+  "results/pcm7v2_s2_from_7s1_gpu4_s2_benchmark_match10/files/m2_building2_raw.npz": {
+    "frames": 1575,
+    "calls": 136,
+    "gap1_pct": 0.0,
+    "max_gap": 33
+  },
+  "results/pcm7v2_s2_from_7s1_gpu4_s2_benchmark_match10/files/m2_street2_raw.npz": {
+    "frames": 1815,
+    "calls": 169,
+    "gap1_pct": 0.0,
+    "max_gap": 36
+  },
+  "results/pcm7v2_s2_from_7s1_gpu4_s2_benchmark_match10/files/m3_occlusion01_raw.npz": {
+    "frames": 2133,
+    "calls": 233,
+    "gap1_pct": 0.0,
+    "max_gap": 14
+  },
+  "results/pcm7v2_s2_from_7s1_gpu4_s2_benchmark_match10/files/m3_varyingillu01_raw.npz": {
+    "frames": 2307,
+    "calls": 244,
+    "gap1_pct": 0.0,
+    "max_gap": 63
+  }
+}

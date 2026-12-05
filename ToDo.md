@@ -86,7 +86,16 @@
 - [x] 地面多随机种子复验（`PCM7` 40+40，seed 0、1、2），完整评测与跨训练种子统计见 [Result.md](Result.md) 第 19 节。
 - [x] 启动并验收 `PCM7v2` 地面 Stage 2 配对消融。复用 `PCM7` seed 1 的 Stage 1，关闭 `1/dist²`，保留 `win_drift`。本地与 `gpu-ly` 各通过 88 项测试。北京时间 `2026-12-03 04:08:23`，`gpu-ly` GPU 0 上的 `pcm7v2_s2_gpu0` 通过 `ep 0 iter 20/486` 的启动检查，验收记录为 `results/pcm7v2_s2_from_7s1_gpu0_s1/startup_acceptance.json`。
 - [x] 归档 `PCM7v2` 消融训练和评测结果（`pcm7v2_s2_from_7s1_gpu0_s1`，见 [Result.md](Result.md) 第 20 节）：同 `seed 1` S1 下全面超越 `PCM7`（`learned 6.86% @ 29.08%`、`match25 6.77% @ 26.54%` 胜同主干 `interval4 7.82%`、`match10 8.32% @ 10.58%` 胜 `rand10 9.87%`），确认地面与 KITTI 统一采用 `PCM7v2`。
-- [ ] 补齐地面 `PCM7v2` Stage 2 另两个种子（`seed 0` 于 GPU 1、`seed 2` 于 GPU 4 运行中）以汇总跨 3 种子 `mean ± std`（复用既有 `PCM7` S1）
-- [ ] 实测计算开销与真实推理延迟（`tools/profile_cost.py`）
+- [x] 补齐并归档地面 `PCM7v2` Stage 2 全部三个种子（`seed 0 / 1 / 2`，复用既有 `PCM7` S1）并完成跨种子均值±标准差汇总（见 [Result.md](Result.md) 第 20 节）：`learned 8.12±0.95% @ 27.89%`（省 `1.58%` 视觉）、`match25 8.14±1.11% @ 24.65%`（3/3 种子全胜同主干 `PCM7 8.67%` 与 `interval4 8.86%`、大幅击败 `rand25 9.19%`）、`match10 10.38±1.68% @ 9.94%`（击败 `rand10 11.67%`）。
+- [x] 实测计算开销与真实推理延迟（[tools/profile_cost.py](Innovation/PCM3/tools/profile_cost.py)，见 [Result.md](Result.md) 第 22 节）：完成 `collect_diag=False` 零回归推理优化（真实 `PCM7v2` 权重校验 `max_diff = 0.0`、全套 `95/95` 单测通过）与 L40S/CPU 对比测速。`PCM7v2` 仅 `50.48 M` 参数（`Policy_net` 仅 `163` 个参数，较 `B0` 小 `2066×`），满帧算力仅多 `+0.026%`（`7,783.97` vs `7,781.94 MMAC`，视觉占 `99.74%`），L40S `@25%` 仅 **`3.23 ms`（`309.8 FPS`）**、CPU `@25%` 仅 **`26.77 ms`（`37.4 FPS`）**（vs `PCM6v2` CPU `74.80 ms / 13.4 FPS`）。
 - [x] KITTI 数据准备（10 条序列，22,400 张左目图像、IMU 与位姿）。`gpu-ly:/home/ubuntu/dataset/lp/KITTI` 及软链 `data/data_kitti` 均通过清单校验，本地副本已清理。
-- [x] KITTI 同划分跨数据集对照验证（`6 训 1 验 3 测`，`seed 0`，见 [Result.md](Result.md) 第 21 节）：完成 `PCM7v2 mixed`、`PCM7v2 clean (--perturb none)` 与同划分 `Baseline B0 (eval_last + blank)` 全矩阵与退化评测——`PCM7v2` 在 `blank` 退化下以 `12.49%–13.27%`（用量稳守 `22.97%–28.55%`）大胜 `B0`（`25.64%–28.73%`，策略用量失控至 `55.48%`），纯惯性与旋转全优；`--perturb none` 过拟合且门控坍缩（`9.00%` / `blank 58.50%`）。待补充归档 `B0 eval_best`。
+- [x] KITTI 同划分跨数据集对照验证（`6 训 1 验 3 测`，`seed 0`，见 [Result.md](Result.md) 第 21 节）：完成 `PCM7v2 mixed`、`PCM7v2 clean (--perturb none)` 与同划分 `Baseline B0 (eval_last + eval_best + blank)` 全矩阵与退化评测——`PCM7v2` 在 `blank` 退化下以 `12.49%–13.27%`（用量稳守 `22.97%–28.55%`）大胜 `B0`（`25.64%–28.73%`，策略用量失控至 `55.48%`），纯惯性与旋转全优；`--perturb none` 过拟合且门控坍缩（`9.00%` / `blank 58.50%`）；`B0 eval_best` 已补充归档（`policy 2.90±0.05% @ 22.94%`，与 `eval_last 2.94%` 一致）。
+
+---
+
+## 8. 论文最终单变量消融计划（基于定稿 `PCM7v2`，统一 `seed 1` 对照）
+
+- [ ] **P0（最优先，GPU 1 启动中）**：拔掉物理一致性门控开关（`--preset PCM7v2 --pcm_gate false`，地面 `40+40`，`seed 1`，对照 `PCM7v2 seed 1` 验证遮挡与冻结帧门控贡献）
+- [ ] **P1**：拔掉陀螺仪直接积分通路（`--preset PCM7v2 --gyro_shortcut false`，地面 `40+40`，`seed 1`，拆解旋转收益与融合/策略收益）
+- [ ] **P2**：二阶段拔掉多步累积终点漂移监督（复用 `PCM7 seed 1` 一阶段权重，仅跑二阶段 `--preset PCM7v2 --policy_rel_drift false`，40 ep）
+- [ ] **纯推理轻量消融（免重训）**：① 停车软零速锁定开 vs 关（室内停车漂移对照）；② 地面同口径合成 `blank` 退化评测（修复版 `Baseline blank_policy` vs `PCM7v2 blank_match25`）

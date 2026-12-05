@@ -46,7 +46,7 @@ def run_sequence(model, partition, device, rule=None, policy_fn=None, perturb=No
         if perturb is not None:
             imgs, imus, imu_mask, _, _ = apply_perturbation(imgs, imus, perturb, seed=perturb_seed + i)
         out, state = model.forward_infer(imgs, imus, imu_mask=imu_mask, state=state, is_first=i == 0,
-                                         rule=rule, policy_fn=policy_fn)
+                                         rule=rule, policy_fn=policy_fn, collect_diag=False)
         poses.append(out['pose'][0].cpu().numpy())
         a_all.append(out['a'][0, :, 0].cpu().numpy())
         elapsed_all.append(out['elapsed'][0, :, 0].cpu().numpy())

@@ -1656,3 +1656,49 @@ def test_pcm7_motion_only_policy_invariants(exact, tmp_path):
     after = model.state_dict()
     for k, v in before.items():
         assert torch.equal(v, after[k]), k
+
+
+def test_pcm7v2_fast_inference_equivalence(exact):
+    for preset, bs in (('PCM7v2', 1), ('PCM7v2', 3), ('PCM6v2', 1), ('PCM6v2', 3)):
+        model = make_model(preset, '--stage', '2').eval()
+        imgs, imus, mask, _, _ = make_batch(b=bs)
+        tol = 0.0 if bs == 1 else 1e-12
+        rule = {'kind': 'threshold', 'value': 0.5}
+        r_diag, s_diag = model.forward_infer(imgs, imus, mask, rule=rule, collect_diag=True)
+        r_fast, s_fast = model.forward_infer(imgs, imus, mask, rule=rule, collect_diag=False)
+        for key in ('pose', 'a', 'p', 'elapsed'):
+            torch.testing.assert_close(r_fast[key], r_diag[key], atol=tol, rtol=tol)
+        assert 'pose0' not in r_fast and not any(k.startswith('pcm_') for k in r_fast)
+        for sd, sf in zip(s_diag, s_fast):
+            if sd is not None or sf is not None:
+                torch.testing.assert_close(sf, sd, atol=tol, rtol=tol)
+
+        sched = torch.zeros(bs, T)
+        sched[:, 0] = 1.0
+        sched[:, 2] = 1.0
+        if bs > 1:
+            sched[0, 1] = 1.0
+        r_sd, s_sd = model.forward_infer(imgs, imus, mask, schedule=sched, collect_diag=True)
+        r_sf, s_sf = model.forward_infer(imgs, imus, mask, schedule=sched, collect_diag=False)
+        for key in ('pose', 'a', 'elapsed'):
+            torch.testing.assert_close(r_sf[key], r_sd[key], atol=tol, rtol=tol)
+        for sd, sf in zip(s_sd, s_sf):
+            if sd is not None or sf is not None:
+                torch.testing.assert_close(sf, sd, atol=tol, rtol=tol)
+
+    # Verify PCM7v2 with collect_diag=False calls LSTM exactly once per step (both skip and visual call).
+    model = make_model('PCM7v2', '--stage', '2').eval()
+    imgs, imus, mask, _, _ = make_batch(b=1)
+    imu_w = model.imu_windows(imus, mask, 1)[:, 0]
+    state = model.init_state(1, imgs.device)
+    calls = {'rnn': 0}
+    handle = model.rnn.register_forward_hook(lambda *_: calls.__setitem__('rnn', calls['rnn'] + 1))
+    try:
+        for val in (0.0, 1.0):
+            calls['rnn'] = 0
+            model.inference_step(imgs[:, 0], imgs[:, 1], imu_w, state,
+                                 force_visual=torch.full((1, 1), val, device=imgs.device),
+                                 collect_diag=False)
+            assert calls['rnn'] == 1, f'expected 1 LSTM call for force={val}, got {calls["rnn"]}'
+    finally:
+        handle.remove()
